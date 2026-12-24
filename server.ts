@@ -6,7 +6,7 @@ import express from 'express';
 import { createAiClient, createLlmModerationClassifier } from './apps/server/src/ai/client.ts';
 import { createApiApp } from './apps/server/src/app.ts';
 import { hashPassword, resolveJwtSecret } from './apps/server/src/auth/service.ts';
-import { InMemoryBus } from './apps/server/src/bus/index.ts';
+import { createMessageBus } from './apps/server/src/bus/index.ts';
 import { loadConfig } from './apps/server/src/config.ts';
 import { createStore } from './apps/server/src/db/index.ts';
 import { ChatModerator } from './apps/server/src/moderation/index.ts';
@@ -16,7 +16,7 @@ import { WsHub } from './apps/server/src/ws/hub.ts';
 const config = loadConfig();
 const jwtSecret = resolveJwtSecret(config);
 const store = createStore(config.DATABASE_URL);
-const bus = new InMemoryBus();
+const bus = createMessageBus(config.REDIS_URL);
 const aiClient = createAiClient(config);
 const chatModerator = new ChatModerator(createLlmModerationClassifier(aiClient));
 const simulator = new DemoSimulator(store, bus, {

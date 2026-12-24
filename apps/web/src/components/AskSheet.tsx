@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Mic, MicOff } from 'lucide-react';
 import { AskResponseSchema, type User } from '../../../../packages/contract/src/index.ts';
 import { apiUrl } from '../lib/api.ts';
 
@@ -10,6 +11,40 @@ interface AskSheetProps {
   user: User | null;
   token: string | null;
   onRequireLogin: () => void;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  0?: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  results?: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
 const SUGGESTED = [
@@ -33,14 +68,25 @@ export function AskSheet({
   const [asOfOvers, setAsOfOvers] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceSupported = Boolean(getSpeechRecognitionCtor());
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      recognitionRef.current?.stop();
+      setListening(false);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -79,6 +125,57 @@ export function AskSheet({
       setError((err as Error).message || 'Could not answer that right now.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const toggleVoice = () => {
+    if (!user || !token) {
+      onRequireLogin();
+      return;
+    }
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setError('Voice input is not supported in this browser.');
+      return;
+    }
+
+    setError(null);
+    const rec = new Ctor();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+
+    rec.onresult = (ev) => {
+      const transcript = ev.results?.[0]?.[0]?.transcript?.trim() ?? '';
+      if (transcript) {
+        setQuestion(transcript);
+        void submitQuestion(transcript);
+      }
+    };
+    rec.onerror = (ev) => {
+      setListening(false);
+      if (ev.error === 'not-allowed') {
+        setError('Microphone access was denied.');
+      } else if (ev.error !== 'aborted') {
+        setError('Could not hear a question. Try again.');
+      }
+    };
+    rec.onend = () => {
+      setListening(false);
+    };
+
+    recognitionRef.current = rec;
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+      setError('Could not start voice input.');
     }
   };
 
@@ -145,10 +242,36 @@ export function AskSheet({
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder={user ? 'Ask about batters, bowlers, overs…' : 'Sign in to ask…'}
+            placeholder={
+              listening
+                ? 'Listening…'
+                : user
+                  ? 'Ask about batters, bowlers, overs…'
+                  : 'Sign in to ask…'
+            }
             disabled={loading}
             className="min-h-12 flex-1 rounded-[3px] border border-[var(--line)] bg-[var(--night)] px-3 text-base text-[var(--chalk)] placeholder:text-[var(--mist)] disabled:opacity-60"
           />
+          {voiceSupported && (
+            <button
+              type="button"
+              onClick={toggleVoice}
+              disabled={loading}
+              aria-label={listening ? 'Stop voice input' : 'Ask with voice'}
+              aria-pressed={listening}
+              className={`inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center rounded-[3px] border transition-colors disabled:opacity-60 ${
+                listening
+                  ? 'border-[var(--leather)] bg-[var(--leather)] text-[var(--on-light)]'
+                  : 'border-[var(--line)] bg-[var(--night)] text-[var(--chalk)] hover:border-[var(--mint)]'
+              }`}
+            >
+              {listening ? (
+                <MicOff className="h-5 w-5" aria-hidden="true" />
+              ) : (
+                <Mic className="h-5 w-5" aria-hidden="true" />
+              )}
+            </button>
+          )}
           <button
             type="submit"
             disabled={loading}
@@ -157,6 +280,10 @@ export function AskSheet({
             {loading ? '…' : user ? 'Ask' : 'Sign in'}
           </button>
         </form>
+
+        {listening && (
+          <p className="mt-2 text-xs text-[var(--mint)]">Listening for your match question…</p>
+        )}
 
         {error && (
           <div

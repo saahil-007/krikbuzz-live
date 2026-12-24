@@ -1,4 +1,5 @@
 import type { User } from '../../../../packages/contract/src/index.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface TopNavProps {
   user: User | null;
@@ -42,6 +43,7 @@ export function TopNav({ user, onNavigate, onLogout, currentPath }: TopNavProps)
         </div>
 
         <div className="flex items-center gap-3 text-sm">
+          <PWAInstallButton />
           {user ? (
             <>
               <span className="hidden sm:inline text-[var(--mist)]">

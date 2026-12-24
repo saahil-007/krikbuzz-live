@@ -1,12 +1,9 @@
 import type { WsMessage } from '../../../../packages/contract/src/index.ts';
+import { RedisBus } from './redis.ts';
+import type { BusHandler, MessageBus } from './types.ts';
 
-export type BusHandler = (msg: WsMessage) => void;
-
-export interface MessageBus {
-  publish(matchId: string, msg: WsMessage): Promise<void>;
-  subscribe(matchId: string, handler: BusHandler): () => void;
-  close(): Promise<void>;
-}
+export type { BusHandler, MessageBus } from './types.ts';
+export { RedisBus, type RedisBusOptions, type RedisPubSubClient } from './redis.ts';
 
 export class InMemoryBus implements MessageBus {
   private readonly listeners = new Map<string, Set<BusHandler>>();
@@ -39,4 +36,13 @@ export class InMemoryBus implements MessageBus {
   async close(): Promise<void> {
     this.listeners.clear();
   }
+}
+
+export function createMessageBus(redisUrl?: string): MessageBus {
+  const trimmed = redisUrl?.trim();
+  if (trimmed) {
+    console.log('[krikbuzz] Using RedisBus for multi-instance pub/sub.');
+    return new RedisBus({ redisUrl: trimmed });
+  }
+  return new InMemoryBus();
 }

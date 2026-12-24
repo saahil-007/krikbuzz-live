@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BallEvent } from '../../../../packages/contract/src/index.ts';
 import type { EngineMatchState } from '../../../../packages/engine/src/index.ts';
 import type { ConnectionState } from '../lib/useMatchFeed.ts';
@@ -28,14 +28,76 @@ export function Scorebox({
   stickyCollapsed = false,
 }: ScoreboxProps) {
   const [activeFlash, setActiveFlash] = useState<'four' | 'six' | 'wicket' | null>(null);
-  const [muted, setMuted] = useState(true); // DESIGN.md §8: sound/announcements off by default
+  const [muted, setMuted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('krikbuzz.wicketAlerts') !== 'on';
+    } catch {
+      return true;
+    }
+  });
+  const lastNotifiedKeyRef = useRef(0);
 
   useEffect(() => {
     if (!flashEvent) return;
     setActiveFlash(flashEvent.kind);
     const t = window.setTimeout(() => setActiveFlash(null), 700);
+
+    if (
+      !muted &&
+      flashEvent.kind === 'wicket' &&
+      flashEvent.key !== lastNotifiedKeyRef.current &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      lastNotifiedKeyRef.current = flashEvent.key;
+      const body = announcement || 'A wicket just fell!';
+      const opts: NotificationOptions = {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag: `krikbuzz-wicket-${flashEvent.key}`,
+      };
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.ready
+          .then((reg) => reg.showNotification('WICKET · Krikbuzz Live', opts))
+          .catch(() => {
+            try {
+              new Notification('WICKET · Krikbuzz Live', opts);
+            } catch {
+              // ignore blocked notification
+            }
+          });
+      } else {
+        try {
+          new Notification('WICKET · Krikbuzz Live', opts);
+        } catch {
+          // ignore blocked notification
+        }
+      }
+    }
+
     return () => window.clearTimeout(t);
-  }, [flashEvent]);
+  }, [flashEvent, muted, announcement]);
+
+  const toggleAlerts = async () => {
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    try {
+      localStorage.setItem('krikbuzz.wicketAlerts', nextMuted ? 'off' : 'on');
+    } catch {
+      // ignore storage errors
+    }
+    if (!nextMuted && typeof window !== 'undefined' && 'Notification' in window) {
+      if (Notification.permission === 'default') {
+        try {
+          await Notification.requestPermission();
+        } catch {
+          // permission prompt dismissed or unsupported in iframe
+        }
+      }
+    }
+  };
 
   const inn =
     matchState.currentInnings === 2 && matchState.innings2
@@ -114,11 +176,11 @@ export function Scorebox({
         </div>
         <button
           type="button"
-          onClick={() => setMuted((m) => !m)}
+          onClick={() => void toggleAlerts()}
           aria-pressed={!muted}
           className="inline-flex min-h-11 items-center rounded-[3px] border border-[var(--line)] px-2.5 text-xs font-medium text-[var(--mist)] hover:border-[var(--chalk)] hover:text-[var(--chalk)]"
         >
-          {muted ? 'Alerts muted' : 'Alerts live'}
+          {muted ? 'Wicket alerts off' : 'Wicket alerts on'}
         </button>
       </div>
 

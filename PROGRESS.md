@@ -41,8 +41,15 @@
   - Wired `AskSheet.tsx`, `useMatchFeed.ts`, and `MatchCentre.tsx` to live API/WS events, plus Escape-key close and `innings_summary` highlight cards.
   - Added `apps/server/src/phase5.test.ts` (42/42 tests passing) and verified live end-to-end on Neon PostgreSQL and headless Chromium (`Errors: 0, Warnings: 0`).
 
+- **G1 & Bonus features (Redis pub/sub, Offline PWA scorecard, Wicket alerts, Voice Ask):**
+  - Added `RedisBus` (`apps/server/src/bus/redis.ts`) using `ioredis` pub/sub and `createMessageBus(config.REDIS_URL)` automatic switching (`InMemoryBus` fallback when unset); wired in `server.ts` with 2-instance fan-out unit tests (`apps/server/src/bonus.test.ts`).
+  - Configured `vite-plugin-pwa` (both `vite.config.ts` and `apps/web/vite.config.ts`) with Web App Manifest, Workbox `NetworkFirst` scorecard caching, crisp generated PNG icons (`192`, `512`, `maskable`, `180` apple-touch-icon), in-app `PWAInstallButton`, and `localStorage` offline scorecard hydration in `useMatchFeed.ts`.
+  - Upgraded Scorebox alerts toggle to trigger browser/ServiceWorker wicket notifications (`Notification` API) with opt-in persistence.
+  - Added Web Speech API voice input microphone button to `AskSheet.tsx` with auto-submit and progressive fallback.
+  - 44/44 tests passing, build & lint clean, and live Chromium check verified (`Errors: 0, Warnings: 0`).
+
 ## Next
-- **Optional extras:** G1 Redis pub/sub multi-instance WS hub, Web Push notifications for wickets, offline PWA scorecard, and voice input for Ask the match.
+- Set `REDIS_URL` on your backend host if running 2+ horizontally scaled instances.
 
 ## Open Questions / Manual Needs
 - Set `DATABASE_URL` in your backend secrets (e.g., Neon or Supabase Postgres URI) so data persists to PostgreSQL instead of the in-memory store.

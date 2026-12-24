@@ -32,6 +32,41 @@ const PredictionsListResponseSchema = z.object({
   predictions: z.array(PredictionRecordSchema),
 });
 
+function scorecardCacheKey(matchId: string): string {
+  return `krikbuzz.scorecard.${matchId}`;
+}
+
+interface CachedScorecard {
+  snap: SnapshotResponse;
+  balls: BallEvent[];
+  savedAt: string;
+}
+
+function readCachedScorecard(matchId: string): CachedScorecard | null {
+  try {
+    const raw = localStorage.getItem(scorecardCacheKey(matchId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedScorecard>;
+    if (!parsed?.snap?.match || !Array.isArray(parsed.balls)) return null;
+    return parsed as CachedScorecard;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedScorecard(matchId: string, snap: SnapshotResponse, balls: BallEvent[]): void {
+  try {
+    const payload: CachedScorecard = {
+      snap,
+      balls: balls.slice(-120),
+      savedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(scorecardCacheKey(matchId), JSON.stringify(payload));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 interface SnapshotResponse {
   match: MatchSummary;
   state: {
@@ -470,6 +505,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
         setMatchState(folded);
         setBalls(cycleBalls.slice(-120));
         setLastUpdatedAt(cycleBalls.at(-1)?.ts ?? new Date().toISOString());
+        writeCachedScorecard(matchId, snap, cycleBalls);
 
         const initComm: Record<number, { text: string; source: 'ai' | 'template' }> = {};
         for (const b of cycleBalls) {
@@ -484,6 +520,35 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
         connectSocket();
       } catch {
         if (!disposed) {
+          const cached = readCachedScorecard(matchId);
+          if (cached) {
+            const cfg = buildConfigFromSnapshot(cached.snap);
+            configRef.current = cfg;
+            cycleRef.current = cached.snap.match.cycle;
+            const folded = foldBalls(cfg, cached.balls, cached.snap.match.cycle);
+            stateRef.current = folded;
+            lastSeqRef.current = Math.max(
+              cached.snap.match.latestSeq,
+              cached.balls.at(-1)?.seq ?? 0,
+            );
+            setSummary(cached.snap.match);
+            setMatchState(folded);
+            setBalls(cached.balls.slice(-120));
+            setLastUpdatedAt(cached.balls.at(-1)?.ts ?? cached.savedAt);
+            const initComm: Record<number, { text: string; source: 'ai' | 'template' }> = {};
+            for (const b of cached.balls) {
+              initComm[b.seq] = {
+                text: b.commentary ?? fallbackLine(b),
+                source: b.commentary ? 'ai' : 'template',
+              };
+            }
+            setCommentaryMap(initComm);
+            setError(null);
+            setLoading(false);
+            setConnection('offline');
+            return;
+          }
+
           setLoading(false);
           setError("Couldn't load the feed.");
           setConnection(
