@@ -45,6 +45,8 @@ export class DemoSimulator {
   private readonly idleTimeoutMs: number;
   private readonly pauseAutoResumeMs: number;
 
+  private readonly store: MatchStore;
+  private readonly bus: MessageBus;
   private state!: EngineMatchState;
   private timer: NodeJS.Timeout | null = null;
   private pauseResumeTimer: NodeJS.Timeout | null = null;
@@ -56,10 +58,12 @@ export class DemoSimulator {
   private readonly settledOverKeys = new Set<string>();
 
   constructor(
-    private readonly store: MatchStore,
-    private readonly bus: MessageBus,
+    store: MatchStore,
+    bus: MessageBus,
     opts: DemoSimulatorOptions = {},
   ) {
+    this.store = store;
+    this.bus = bus;
     this.matchId = opts.matchId ?? 'demo';
     this.intervalMs = opts.intervalMs ?? 2500;
     this.idlePauseEnabled = opts.idlePauseEnabled ?? false;

@@ -26,6 +26,8 @@ export interface WsHubOptions {
 }
 
 export class WsHub {
+  private readonly store: MatchStore;
+  private readonly bus: MessageBus;
   private readonly wss: WebSocketServer;
   private readonly rooms = new Map<string, { clients: Set<ClientEntry>; unsubscribe: () => void }>();
   private readonly pingIntervalMs: number;
@@ -35,10 +37,12 @@ export class WsHub {
   private pingTimer: NodeJS.Timeout | null = null;
 
   constructor(
-    private readonly store: MatchStore,
-    private readonly bus: MessageBus,
+    store: MatchStore,
+    bus: MessageBus,
     opts: WsHubOptions = {},
   ) {
+    this.store = store;
+    this.bus = bus;
     this.pingIntervalMs = opts.pingIntervalMs ?? DEFAULT_PING_MS;
     this.maxBufferedBytes = opts.maxBufferedBytes ?? ONE_MIB;
     this.allowedOrigins = new Set((opts.allowedOrigins ?? []).map((o) => o.replace(/\/+$/, '')));

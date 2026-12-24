@@ -145,8 +145,11 @@ function matchesBlockedLocal(forms: ReturnType<typeof normalizeModerationText>):
 
 export class ChatModerator {
   private readonly cache = new Map<string, ModerationVerdict>();
+  private readonly llmClassifier?: LlmModerationClassifier;
 
-  constructor(private readonly llmClassifier?: LlmModerationClassifier) {}
+  constructor(llmClassifier?: LlmModerationClassifier) {
+    this.llmClassifier = llmClassifier;
+  }
 
   async moderate(text: string): Promise<ModerationVerdict> {
     const forms = normalizeModerationText(text);
@@ -199,11 +202,13 @@ export class ChatModerator {
 
 export class UserSlidingWindowLimiter {
   private readonly hits = new Map<string, number[]>();
+  private readonly limit: number;
+  private readonly windowMs: number;
 
-  constructor(
-    private readonly limit = 5,
-    private readonly windowMs = 10_000,
-  ) {}
+  constructor(limit = 5, windowMs = 10_000) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+  }
 
   /**
    * Checks whether `userId` may attempt a post right now.
