@@ -401,7 +401,7 @@ export function routeQuestionLocal(question: string, state: EngineMatchState): A
     return { intent: 'top_wicket_taker', player: null, over: null, innings };
   }
 
-  if (/\b(required|rrr|chase rate|need per over|run rate needed|runs needed)\b/.test(q)) {
+  if (/\b(required|rrr|chase rate|need per over|run rate needed|runs needed|how many.*needed|need to win|chase)\b/.test(q)) {
     return { intent: 'required_rate', player: null, over: null, innings };
   }
 
@@ -421,7 +421,7 @@ export function routeQuestionLocal(question: string, state: EngineMatchState): A
     return { intent: 'extras', player: null, over: null, innings };
   }
 
-  if (/\b(partnerships?|stand|together)\b/.test(q)) {
+  if (/\b(partnerships?|stand|together|who is batting|current batters|at the crease|batting pair|on strike)\b/.test(q)) {
     return { intent: 'partnership', player: null, over: null, innings };
   }
 
@@ -452,12 +452,25 @@ export function routeQuestionLocal(question: string, state: EngineMatchState): A
     }
   }
 
-  if (/\b(score|total|overs?|wickets?|target|status|what is the match|winning)\b/.test(q)) {
+  if (/\b(who is bowling|current bowler|bowling)\b/.test(q)) {
+    const active = getTargetInnings(state, innings) ?? getActiveInnings(state);
+    return {
+      intent: 'bowler_stats',
+      player: active.currentBowler,
+      over: null,
+      innings,
+    };
+  }
+
+  if (/\b(score|scorecard|total|overs?|wickets?|how many wickets|powerplay|target|status|batting|what is the match|winning)\b/.test(q)) {
     return { intent: 'score', player: null, over: null, innings };
   }
 
   return { intent: 'unsupported', player: null, over: null, innings };
 }
+
+const CLEARLY_OFF_TOPIC_RE =
+  /\b(weather|rain|forecast|humidity|temperature|pitch report|who will win|predict|win probability|toss|stadium|umpire|world cup|ipl|yesterday|history|joke|recipe|news|stock|crypto|bitcoin|movie|song|president)\b/i;
 
 export async function askTheMatch(
   question: string,
@@ -465,8 +478,18 @@ export async function askTheMatch(
   cycleBalls: BallEvent[],
   aiClient?: AiTextClient,
 ): Promise<AskResponse> {
-  let routed: AskRouterOutput | null = null;
+  // Fast path: deterministic local routing answers instantly with zero LLM wait
+  const localRoute = routeQuestionLocal(question, state);
+  if (localRoute.intent !== 'unsupported') {
+    return answerAskFromState(localRoute, state, cycleBalls);
+  }
 
+  // Immediate refusal for blatantly off-topic questions without waiting on LLM
+  if (CLEARLY_OFF_TOPIC_RE.test(question)) {
+    return answerAskFromState(localRoute, state, cycleBalls);
+  }
+
+  // Ambiguous natural-language match question -> consult Gemini JSON router
   if (aiClient?.hasProvider()) {
     const knownPlayers = collectAllPlayers(state);
     const json = await aiClient.generateJson({
@@ -500,15 +523,14 @@ export async function askTheMatch(
         },
         required: ['intent', 'player', 'over', 'innings'],
       },
-      timeoutMs: 3500,
+      timeoutMs: 2500,
     });
 
     const parsed = AskRouterOutputSchema.safeParse(json);
     if (parsed.success) {
-      routed = parsed.data;
+      return answerAskFromState(parsed.data, state, cycleBalls);
     }
   }
 
-  const finalRoute = routed ?? routeQuestionLocal(question, state);
-  return answerAskFromState(finalRoute, state, cycleBalls);
+  return answerAskFromState(localRoute, state, cycleBalls);
 }

@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff } from 'lucide-react';
-import { AskResponseSchema, type User } from '../../../../packages/contract/src/index.ts';
+import { Mic, MicOff, Trash2 } from 'lucide-react';
+import {
+  AskResponseSchema,
+  type AskIntent,
+  type User,
+} from '../../../../packages/contract/src/index.ts';
 import { apiUrl } from '../lib/api.ts';
 
 interface AskSheetProps {
@@ -11,6 +15,14 @@ interface AskSheetProps {
   user: User | null;
   token: string | null;
   onRequireLogin: () => void;
+}
+
+interface AskTurn {
+  id: number;
+  question: string;
+  answer: string;
+  intent?: AskIntent;
+  asOfOvers?: string;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -49,10 +61,29 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 
 const SUGGESTED = [
   'Who is top scoring?',
-  'Who has the most wickets?',
-  'What is the current run rate?',
-  'How many runs in over 1?',
+  'Most wickets?',
+  'Last wicket?',
+  'Boundaries?',
+  'Current partnership?',
+  'Run rate?',
+  'Extras?',
 ];
+
+const INTENT_LABELS: Record<AskIntent, string> = {
+  score: 'Score',
+  top_scorer: 'Top scorer',
+  top_wicket_taker: 'Top bowler',
+  batter_stats: 'Batter stats',
+  bowler_stats: 'Bowler figures',
+  run_rate: 'Run rate',
+  required_rate: 'Required rate',
+  runs_in_over: 'Over summary',
+  last_wicket: 'Last wicket',
+  boundaries: 'Boundaries',
+  extras: 'Extras',
+  partnership: 'Partnership',
+  unsupported: 'Out of scope',
+};
 
 export function AskSheet({
   matchId,
@@ -64,12 +95,13 @@ export function AskSheet({
   onRequireLogin,
 }: AskSheetProps) {
   const [question, setQuestion] = useState('');
-  const [answer, setAnswer] = useState<string | null>(null);
-  const [asOfOvers, setAsOfOvers] = useState<string | null>(null);
+  const [messages, setMessages] = useState<AskTurn[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const threadEndRef = useRef<HTMLDivElement>(null);
+  const nextIdRef = useRef(1);
   const voiceSupported = Boolean(getSpeechRecognitionCtor());
 
   useEffect(() => {
@@ -89,6 +121,12 @@ export function AskSheet({
     };
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (open && messages.length > 0) {
+      threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [open, messages.length, loading]);
+
   if (!open) return null;
 
   const submitQuestion = async (q: string) => {
@@ -101,6 +139,7 @@ export function AskSheet({
 
     setLoading(true);
     setError(null);
+    setQuestion('');
     try {
       const res = await fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/ask`), {
         method: 'POST',
@@ -119,9 +158,19 @@ export function AskSheet({
         throw new Error(json.error || 'Could not answer that right now.');
       }
       const parsed = AskResponseSchema.parse(json);
-      setAnswer(parsed.answer);
-      setAsOfOvers(parsed.asOfOvers ?? overs);
+      const id = nextIdRef.current++;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id,
+          question: trimmed,
+          answer: parsed.answer,
+          intent: parsed.intent,
+          asOfOvers: parsed.asOfOvers ?? overs,
+        },
+      ]);
     } catch (err) {
+      setQuestion(trimmed);
       setError((err as Error).message || 'Could not answer that right now.');
     } finally {
       setLoading(false);
@@ -153,7 +202,6 @@ export function AskSheet({
     rec.onresult = (ev) => {
       const transcript = ev.results?.[0]?.[0]?.transcript?.trim() ?? '';
       if (transcript) {
-        setQuestion(transcript);
         void submitQuestion(transcript);
       }
     };
@@ -189,42 +237,109 @@ export function AskSheet({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-t-[3px] border border-[var(--line)] bg-[var(--turf)] p-5 text-left sm:rounded-[3px]">
-        <div className="flex items-center justify-between gap-4 border-b border-[var(--line)] pb-3">
-          <h2
-            id="ask-sheet-title"
-            className="font-display text-[28px] font-extrabold uppercase leading-none text-[var(--chalk)]"
-          >
-            Ask the match
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-11 rounded-[3px] border border-[var(--line)] px-3 text-sm font-medium text-[var(--chalk)] hover:border-[var(--chalk)]"
-          >
-            Close
-          </button>
+      <div className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-t-[3px] border border-[var(--line)] bg-[var(--turf)] p-5 text-left sm:rounded-[3px]">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
+          <div>
+            <h2
+              id="ask-sheet-title"
+              className="font-display text-[26px] font-extrabold uppercase leading-none text-[var(--chalk)]"
+            >
+              Ask the match
+            </h2>
+            <p className="mt-1 text-xs text-[var(--mist)]">
+              Instant answers grounded strictly in recorded balls
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMessages([]);
+                  setError(null);
+                }}
+                aria-label="Clear conversation"
+                className="inline-flex min-h-10 items-center gap-1 rounded-[3px] border border-[var(--line)] px-2.5 text-xs font-medium text-[var(--mist)] hover:border-[var(--chalk)] hover:text-[var(--chalk)]"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Clear</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-10 rounded-[3px] border border-[var(--line)] px-3 text-sm font-medium text-[var(--chalk)] hover:border-[var(--chalk)]"
+            >
+              Close
+            </button>
+          </div>
         </div>
 
-        <p className="mt-3 text-sm text-[var(--mist)]">
-          Every number comes strictly from recorded match balls.
-        </p>
-
-        <div className="mt-3 flex flex-wrap gap-2">
+        {/* Quick prompts */}
+        <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-0">
           {SUGGESTED.map((s) => (
             <button
               key={s}
               type="button"
               disabled={loading}
-              onClick={() => {
-                setQuestion(s);
-                void submitQuestion(s);
-              }}
-              className="min-h-11 rounded-[3px] border border-[var(--line)] bg-[var(--night)] px-3 text-xs font-medium text-[var(--chalk)] hover:border-[var(--mint)] disabled:opacity-50"
+              onClick={() => void submitQuestion(s)}
+              className="min-h-9 shrink-0 rounded-[3px] border border-[var(--line)] bg-[var(--night)] px-2.5 text-xs font-medium text-[var(--chalk)] hover:border-[var(--mint)] disabled:opacity-50"
             >
               {s}
             </button>
           ))}
+        </div>
+
+        {/* Conversation history */}
+        <div
+          aria-live="polite"
+          className="mt-3 min-h-[120px] flex-1 space-y-3 overflow-y-auto pr-1 [scrollbar-width:thin]"
+        >
+          {messages.length === 0 && !loading && !error && (
+            <p className="rounded-[3px] border border-dashed border-[var(--line)] bg-[var(--night)]/40 p-4 text-sm text-[var(--mist)]">
+              Ask about the score, batters, bowlers, run rate, partnerships, extras, or any over.
+            </p>
+          )}
+
+          {messages.map((m) => (
+            <div key={m.id} className="space-y-1.5">
+              <div className="flex justify-end">
+                <p className="max-w-[85%] rounded-[3px] border border-[var(--mint)]/40 bg-[var(--mint)]/12 px-3 py-2 text-xs font-medium text-[var(--chalk)]">
+                  {m.question}
+                </p>
+              </div>
+              <div className="rounded-[3px] border border-[var(--line)] bg-[var(--night)] p-3 text-sm text-[var(--chalk)]">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] uppercase tracking-wide text-[var(--mist)]">
+                  <span
+                    className={
+                      m.intent === 'unsupported'
+                        ? 'font-bold text-[var(--leather)]'
+                        : 'font-bold text-[var(--mint)]'
+                    }
+                  >
+                    {m.intent ? INTENT_LABELS[m.intent] : 'Match stat'}
+                  </span>
+                  {m.asOfOvers && <span className="tabular-nums">As of {m.asOfOvers} ov</span>}
+                </div>
+                <p className="leading-relaxed">{m.answer}</p>
+              </div>
+            </div>
+          ))}
+
+          {loading && (
+            <p className="text-sm text-[var(--mist)]">Checking recorded match balls…</p>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-[3px] border border-[var(--leather)] bg-[var(--night)] p-3 text-sm text-[var(--leather)]"
+            >
+              {error}
+            </div>
+          )}
+
+          <div ref={threadEndRef} />
         </div>
 
         <form
@@ -232,7 +347,7 @@ export function AskSheet({
             e.preventDefault();
             void submitQuestion(question);
           }}
-          className="mt-4 flex gap-2"
+          className="mt-3 flex gap-2 border-t border-[var(--line)] pt-3"
         >
           <label htmlFor="ask-input" className="sr-only">
             Ask a question about this match
@@ -283,31 +398,6 @@ export function AskSheet({
 
         {listening && (
           <p className="mt-2 text-xs text-[var(--mint)]">Listening for your match question…</p>
-        )}
-
-        {error && (
-          <div
-            role="alert"
-            className="mt-4 rounded-[3px] border border-[var(--leather)] bg-[var(--night)] p-3 text-sm text-[var(--leather)]"
-          >
-            {error}
-          </div>
-        )}
-
-        {loading && !error && (
-          <p className="mt-4 text-sm text-[var(--mist)]">Checking recorded match balls…</p>
-        )}
-
-        {answer && !loading && (
-          <div
-            aria-live="polite"
-            className="mt-4 rounded-[3px] border border-[var(--line)] bg-[var(--night)] p-3.5 text-sm text-[var(--chalk)]"
-          >
-            <p className="leading-relaxed">{answer}</p>
-            {asOfOvers && (
-              <p className="mt-2 text-xs text-[var(--mist)]">As of {asOfOvers} overs</p>
-            )}
-          </div>
         )}
       </div>
     </div>

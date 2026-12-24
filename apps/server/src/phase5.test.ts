@@ -9,7 +9,7 @@ import {
   type WsMessage,
 } from '../../../packages/contract/src/index.ts';
 import { foldBalls } from '../../../packages/engine/src/index.ts';
-import { answerAskFromState, routeQuestionLocal } from './ai/ask.ts';
+import { answerAskFromState, askTheMatch, routeQuestionLocal } from './ai/ask.ts';
 import { AiBudgetTracker, type AiTextClient } from './ai/client.ts';
 import { createApiApp } from './app.ts';
 import { hashPassword } from './auth/service.ts';
@@ -334,4 +334,46 @@ test('AiBudgetTracker enforces daily per-provider cap and resets next UTC day', 
   assert.equal(tracker.tryConsume('gemini', day1), false);
   assert.equal(tracker.tryConsume('groq', day1), true);
   assert.equal(tracker.tryConsume('gemini', day2), true);
+});
+
+test('askTheMatch answers known intents and off-topic refusals without waiting on LLM', async () => {
+  let llmCalls = 0;
+  const spyAi: AiTextClient = {
+    hasProvider: () => true,
+    async generateText() {
+      return null;
+    },
+    async generateJson() {
+      llmCalls += 1;
+      return { intent: 'score', player: null, over: null, innings: null };
+    },
+  };
+
+  const srv = await startPhase5Server({ aiClient: spyAi });
+  try {
+    await srv.sim.step(false);
+    await srv.sim.step(true);
+    const match = await srv.store.getMatch('demo');
+    assert.ok(match);
+    const cycleBalls = await srv.store.getCycleBalls('demo', match.cycle);
+    const state = foldBalls(match.config, cycleBalls, match.cycle);
+
+    const scoreRes = await askTheMatch('What is the score?', state, cycleBalls, spyAi);
+    assert.equal(scoreRes.intent, 'score');
+    assert.equal(llmCalls, 0);
+
+    const weatherRes = await askTheMatch('Will it rain in Mumbai tonight?', state, cycleBalls, spyAi);
+    assert.equal(weatherRes.intent, 'unsupported');
+    assert.equal(llmCalls, 0);
+
+    const batRes = await askTheMatch('Who is batting right now?', state, cycleBalls, spyAi);
+    assert.equal(batRes.intent, 'partnership');
+    assert.equal(llmCalls, 0);
+
+    // Ambiguous phrasing falls through to LLM router
+    await askTheMatch('Give me a quick pulse check', state, cycleBalls, spyAi);
+    assert.equal(llmCalls, 1);
+  } finally {
+    await srv.cleanup();
+  }
 });

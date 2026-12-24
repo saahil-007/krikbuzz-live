@@ -1,10 +1,85 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Bell, BellOff, X } from 'lucide-react';
 import type { BallEvent } from '../../../../packages/contract/src/index.ts';
 import type { EngineMatchState } from '../../../../packages/engine/src/index.ts';
+import type { MilestoneEvent } from '../lib/milestones.ts';
 import type { ConnectionState } from '../lib/useMatchFeed.ts';
 import { OverRail } from './OverRail.tsx';
 import { ScorePlates } from './PlateDigit.tsx';
 import { Shutter } from './Shutter.tsx';
+
+const MILESTONE_STORAGE_KEY = 'krikbuzz.notifiedMilestones';
+const ALERT_PREF_KEY = 'krikbuzz.milestoneAlerts';
+const MAX_STORED_KEYS = 100;
+
+function loadNotifiedSet(): Set<string> {
+  try {
+    const raw = sessionStorage.getItem(MILESTONE_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return new Set();
+}
+
+const notifiedMilestones: Set<string> =
+  typeof sessionStorage !== 'undefined' ? loadNotifiedSet() : new Set();
+
+function markNotified(dedupeKey: string): boolean {
+  if (notifiedMilestones.has(dedupeKey)) return false;
+  notifiedMilestones.add(dedupeKey);
+  if (notifiedMilestones.size > MAX_STORED_KEYS) {
+    const trimmed = Array.from(notifiedMilestones).slice(-MAX_STORED_KEYS);
+    notifiedMilestones.clear();
+    for (const k of trimmed) notifiedMilestones.add(k);
+  }
+  try {
+    sessionStorage.setItem(
+      MILESTONE_STORAGE_KEY,
+      JSON.stringify(Array.from(notifiedMilestones)),
+    );
+  } catch {
+    // ignore quota errors
+  }
+  return true;
+}
+
+function dispatchOsNotification(milestone: MilestoneEvent): void {
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    Notification.permission !== 'granted'
+  ) {
+    return;
+  }
+  const opts: NotificationOptions = {
+    body: milestone.body,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: milestone.dedupeKey,
+  };
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.ready
+      .then((reg) => reg.showNotification(`${milestone.title} · Krikbuzz Live`, opts))
+      .catch(() => {
+        try {
+          new Notification(`${milestone.title} · Krikbuzz Live`, opts);
+        } catch {
+          // ignore blocked notification
+        }
+      });
+  } else {
+    try {
+      new Notification(`${milestone.title} · Krikbuzz Live`, opts);
+    } catch {
+      // ignore blocked notification
+    }
+  }
+}
 
 interface ScoreboxProps {
   matchState: EngineMatchState;
@@ -12,6 +87,7 @@ interface ScoreboxProps {
   missedCount: number;
   lastUpdatedAt: string | null;
   flashEvent: { kind: 'four' | 'six' | 'wicket'; key: number } | null;
+  milestones?: MilestoneEvent[];
   announcement: string;
   compact?: boolean;
   stickyCollapsed?: boolean;
@@ -23,68 +99,56 @@ export function Scorebox({
   missedCount,
   lastUpdatedAt,
   flashEvent,
+  milestones,
   announcement,
   compact = false,
   stickyCollapsed = false,
 }: ScoreboxProps) {
   const [activeFlash, setActiveFlash] = useState<'four' | 'six' | 'wicket' | null>(null);
+  const [toast, setToast] = useState<MilestoneEvent | null>(null);
   const [muted, setMuted] = useState<boolean>(() => {
     try {
+      const val = localStorage.getItem(ALERT_PREF_KEY);
+      if (val !== null) return val !== 'on';
       return localStorage.getItem('krikbuzz.wicketAlerts') !== 'on';
     } catch {
       return true;
     }
   });
-  const lastNotifiedKeyRef = useRef(0);
 
   useEffect(() => {
     if (!flashEvent) return;
     setActiveFlash(flashEvent.kind);
     const t = window.setTimeout(() => setActiveFlash(null), 700);
+    return () => window.clearTimeout(t);
+  }, [flashEvent]);
 
-    if (
-      !muted &&
-      flashEvent.kind === 'wicket' &&
-      flashEvent.key !== lastNotifiedKeyRef.current &&
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'granted'
-    ) {
-      lastNotifiedKeyRef.current = flashEvent.key;
-      const body = announcement || 'A wicket just fell!';
-      const opts: NotificationOptions = {
-        body,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        tag: `krikbuzz-wicket-${flashEvent.key}`,
-      };
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.ready
-          .then((reg) => reg.showNotification('WICKET · Krikbuzz Live', opts))
-          .catch(() => {
-            try {
-              new Notification('WICKET · Krikbuzz Live', opts);
-            } catch {
-              // ignore blocked notification
-            }
-          });
-      } else {
-        try {
-          new Notification('WICKET · Krikbuzz Live', opts);
-        } catch {
-          // ignore blocked notification
-        }
+  useEffect(() => {
+    if (stickyCollapsed || muted || !milestones || milestones.length === 0) return;
+
+    let latestFresh: MilestoneEvent | null = null;
+    for (const m of milestones) {
+      if (markNotified(m.dedupeKey)) {
+        dispatchOsNotification(m);
+        latestFresh = m;
       }
     }
 
-    return () => window.clearTimeout(t);
-  }, [flashEvent, muted, announcement]);
+    if (latestFresh) {
+      setToast(latestFresh);
+      const t = window.setTimeout(() => {
+        setToast((cur) => (cur?.dedupeKey === latestFresh?.dedupeKey ? null : cur));
+      }, 4500);
+      return () => window.clearTimeout(t);
+    }
+  }, [milestones, muted, stickyCollapsed]);
 
   const toggleAlerts = async () => {
     const nextMuted = !muted;
     setMuted(nextMuted);
+    if (nextMuted) setToast(null);
     try {
-      localStorage.setItem('krikbuzz.wicketAlerts', nextMuted ? 'off' : 'on');
+      localStorage.setItem(ALERT_PREF_KEY, nextMuted ? 'off' : 'on');
     } catch {
       // ignore storage errors
     }
@@ -117,7 +181,7 @@ export function Scorebox({
         className="flex h-14 items-center justify-between border-b border-[var(--line)] bg-[var(--turf)] px-4 text-left"
         aria-label={spokenBoard}
       >
-        <div className="flex items-baseline gap-3 min-w-0">
+        <div className="flex min-w-0 items-baseline gap-3">
           <span className="font-display text-lg font-extrabold uppercase text-[var(--chalk)]">
             {inn.battingTeam.shortName}
           </span>
@@ -164,7 +228,7 @@ export function Scorebox({
         {muted ? '' : announcement}
       </div>
 
-      {/* Top row: Shutter + mute announcements button */}
+      {/* Top row: Shutter + milestone alerts toggle */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
           <Shutter
@@ -178,11 +242,51 @@ export function Scorebox({
           type="button"
           onClick={() => void toggleAlerts()}
           aria-pressed={!muted}
-          className="inline-flex min-h-11 items-center rounded-[3px] border border-[var(--line)] px-2.5 text-xs font-medium text-[var(--mist)] hover:border-[var(--chalk)] hover:text-[var(--chalk)]"
+          className={`inline-flex min-h-11 items-center gap-1.5 rounded-[3px] border px-2.5 text-xs font-medium transition-colors ${
+            muted
+              ? 'border-[var(--line)] text-[var(--mist)] hover:border-[var(--chalk)] hover:text-[var(--chalk)]'
+              : 'border-[var(--mint)]/70 text-[var(--mint)] hover:border-[var(--mint)]'
+          }`}
         >
-          {muted ? 'Wicket alerts off' : 'Wicket alerts on'}
+          {muted ? (
+            <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          <span>{muted ? 'Milestone alerts off' : 'Milestone alerts on'}</span>
         </button>
       </div>
+
+      {/* Deduplicated milestone toast (wickets, 50/100, 3-fer/5-fer, team milestones, innings end) */}
+      {toast && (
+        <div
+          role="status"
+          className={`mb-3 flex items-start justify-between gap-3 rounded-[3px] border px-3 py-2 text-xs ${
+            toast.kind === 'wicket'
+              ? 'border-[var(--leather)] bg-[var(--night)] text-[var(--chalk)]'
+              : 'border-[var(--mint)]/70 bg-[var(--night)] text-[var(--chalk)]'
+          }`}
+        >
+          <div className="min-w-0">
+            <p
+              className={`font-bold uppercase tracking-wide ${
+                toast.kind === 'wicket' ? 'text-[var(--leather)]' : 'text-[var(--mint)]'
+              }`}
+            >
+              {toast.title}
+            </p>
+            <p className="mt-0.5 text-[var(--mist)]">{toast.body}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss milestone alert"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[3px] text-[var(--mist)] hover:text-[var(--chalk)]"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Team names header */}
       <div className="flex items-baseline justify-between gap-2">
@@ -215,9 +319,9 @@ export function Scorebox({
         </div>
       </div>
 
-      {/* Over rail */}
+      {/* Slidable over-by-over ball rail */}
       <div className="mt-4">
-        <OverRail balls={currentBalls} overNumber={inn.currentOverNumber} />
+        <OverRail balls={currentBalls} overNumber={inn.currentOverNumber} inningsState={inn} />
       </div>
 
       {/* Striker / Non-striker & Bowler line */}

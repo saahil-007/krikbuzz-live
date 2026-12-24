@@ -25,6 +25,7 @@ import {
   type MatchConfig,
 } from '../../../../packages/engine/src/index.ts';
 import { apiUrl, wsUrl } from './api.ts';
+import { detectMilestones, type MilestoneEvent } from './milestones.ts';
 
 export type ConnectionState = 'live' | 'reconnecting' | 'catching_up' | 'offline';
 
@@ -144,6 +145,7 @@ export interface LiveFeedState {
   lastUpdatedAt: string | null;
   lastBallOvers: string;
   flashEvent: { kind: 'four' | 'six' | 'wicket'; key: number } | null;
+  milestones: MilestoneEvent[];
   announcement: string;
   reload: () => void;
   submitPrediction: (innings: 1 | 2, over: number, bucket: Bucket) => Promise<PredictionRecord>;
@@ -169,6 +171,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
   const [viewers, setViewers] = useState(1);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [flashEvent, setFlashEvent] = useState<{ kind: 'four' | 'six' | 'wicket'; key: number } | null>(null);
+  const [milestones, setMilestones] = useState<MilestoneEvent[]>([]);
   const [announcement, setAnnouncement] = useState('');
   const [epoch, setEpoch] = useState(0);
 
@@ -249,13 +252,21 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
         setBalls([]);
         setLastSettled(null);
         setInningsSummaries({});
+        setMilestones([]);
         void refreshLeaderboardAndPredictions(tokenRef.current);
       }
 
       if (stateRef.current) {
-        stateRef.current = applyBall(stateRef.current, ball);
-        const nextState = stateRef.current;
+        const prevState = stateRef.current;
+        const nextState = applyBall(prevState, ball);
+        stateRef.current = nextState;
         setMatchState(nextState);
+        if (!silentCatchup) {
+          const hits = detectMilestones(prevState, nextState, ball);
+          if (hits.length > 0) {
+            setMilestones(hits);
+          }
+        }
         const activeInn =
           nextState.currentInnings === 2 && nextState.innings2
             ? nextState.innings2
@@ -670,6 +681,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
     lastUpdatedAt,
     lastBallOvers: activeInnings?.overs ?? summary?.overs ?? '0.0',
     flashEvent,
+    milestones,
     announcement,
     reload,
     submitPrediction,

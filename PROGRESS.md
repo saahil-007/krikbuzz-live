@@ -48,6 +48,14 @@
   - Added Web Speech API voice input microphone button to `AskSheet.tsx` with auto-submit and progressive fallback.
   - 44/44 tests passing, build & lint clean, and live Chromium check verified (`Errors: 0, Warnings: 0`).
 
+- **Milestone Alerts, Full Scorecard, Slidable Overs, Bottom Bar & Real-Time Ask:**
+  - Added pure `detectMilestones` helper (`apps/web/src/lib/milestones.ts` + `milestones.test.ts`) for wickets, batter 50/100, bowler 3-fer/5-fer, team milestones (50–250), and innings end / match result, deduplicated strictly once via `sessionStorage`-backed `Set` in `Scorebox.tsx` (non-sticky instance only) with in-app toast + OS/ServiceWorker notifications.
+  - Added full responsive `Scorecard.tsx` (batting R/B/4s/6s/SR/dismissal, extras breakdown, total, bowling O/R/W/Econ, partnership, last wicket, Innings 1/2 switcher) accessible via desktop `Live feed | Scorecard` tabs and mobile `Card` bottom bar tab.
+  - Upgraded `OverRail.tsx` to a horizontal `snap-x snap-mandatory` over-by-over ball carousel with `‹`/`›` controls, `Live` jump button, and scroll preservation when inspecting past overs.
+  - Added fixed mobile `BottomNav.tsx` (`Feed`, `Card`, `Predict`, `Table`, `Stands`, `Ask`) with safe-area padding.
+  - Switched `apps/server/src/ai/ask.ts` to local-first deterministic routing + immediate off-topic refusal (LLM router only for ambiguous queries, 2.5 s timeout), and upgraded `AskSheet.tsx` into a multi-turn Q&A thread with intent badges, Clear button, expanded chips, and auto-scroll.
+  - 47/47 tests passing, build & lint clean, and desktop/mobile Playwright checks clean (`scrollWidth: 390 === innerWidth: 390`, `Errors: 0, Warnings: 0`).
+
 ## Next
 - Set `REDIS_URL` on your backend host if running 2+ horizontally scaled instances.
 

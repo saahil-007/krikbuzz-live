@@ -6,7 +6,9 @@ import {
 } from '../../../../packages/engine/src/index.ts';
 import { AskSheet } from '../components/AskSheet.tsx';
 import { BallMark, ReadTheMarksKey } from '../components/BallMark.tsx';
+import { BottomNav, type MatchTab } from '../components/BottomNav.tsx';
 import { PredictSlots } from '../components/PredictSlots.tsx';
+import { Scorecard } from '../components/Scorecard.tsx';
 import { Scorebox } from '../components/Scorebox.tsx';
 import { StandsList } from '../components/StandsList.tsx';
 import { TopNav } from '../components/TopNav.tsx';
@@ -21,18 +23,10 @@ interface MatchCentreProps {
   onLogout: () => void;
 }
 
-type MobileTab = 'feed' | 'predict' | 'table' | 'stands';
-
-const TABS: Array<{ id: MobileTab; label: string }> = [
-  { id: 'feed', label: 'Feed' },
-  { id: 'predict', label: 'Predict' },
-  { id: 'table', label: 'Table' },
-  { id: 'stands', label: 'Stands' },
-];
-
 export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: MatchCentreProps) {
   const feed = useMatchFeed(matchId, token);
-  const [activeTab, setActiveTab] = useState<MobileTab>('feed');
+  const [activeTab, setActiveTab] = useState<MatchTab>('feed');
+  const [desktopView, setDesktopView] = useState<'feed' | 'scorecard'>('feed');
   const [askOpen, setAskOpen] = useState(false);
   const [stickyVisible, setStickyVisible] = useState(false);
   const [simStatus, setSimStatus] = useState<string | null>(null);
@@ -45,12 +39,6 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
   );
 
   const scoreSentinelRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef<Record<MobileTab, HTMLButtonElement | null>>({
-    feed: null,
-    predict: null,
-    table: null,
-    stands: null,
-  });
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 900px)');
@@ -116,17 +104,11 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
     }
   };
 
-  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
-    let nextIdx: number | null = null;
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TABS.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TABS.length) % TABS.length;
-    else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = TABS.length - 1;
-    if (nextIdx === null) return;
-    e.preventDefault();
-    const nextTab = TABS[nextIdx].id;
-    setActiveTab(nextTab);
-    tabRefs.current[nextTab]?.focus();
+  const handleDesktopViewKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setDesktopView((v) => (v === 'feed' ? 'scorecard' : 'feed'));
+    }
   };
 
   const predictTarget = feed.matchState
@@ -346,7 +328,7 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
         </div>
       )}
 
-      <main className="mx-auto max-w-[1240px] px-4 py-6 text-left sm:px-6">
+      <main className="mx-auto max-w-[1240px] px-4 pb-24 pt-6 text-left sm:px-6 min-[900px]:pb-8">
         {feed.loading ? (
           <div className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-6 text-sm text-[var(--mist)]">
             Loading match centre…
@@ -374,6 +356,7 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                     missedCount={feed.missedCount}
                     lastUpdatedAt={feed.lastUpdatedAt}
                     flashEvent={feed.flashEvent}
+                    milestones={feed.milestones}
                     announcement={feed.announcement}
                   />
                 </div>
@@ -419,65 +402,71 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                 )}
 
                 {isDesktop ? (
-                  renderFeedPanel()
-                ) : (
                   <div className="space-y-4">
-                    <div className="space-y-2.5">
-                      <div
-                        role="tablist"
-                        aria-label="Match sections"
-                        className="flex items-center justify-between border-b border-[var(--line)]"
-                      >
-                        {TABS.map((tab, idx) => {
-                          const selected = activeTab === tab.id;
-                          return (
-                            <button
-                              key={tab.id}
-                              ref={(el) => {
-                                tabRefs.current[tab.id] = el;
-                              }}
-                              id={`tab-${tab.id}`}
-                              role="tab"
-                              type="button"
-                              aria-selected={selected}
-                              aria-controls={`panel-${tab.id}`}
-                              tabIndex={selected ? 0 : -1}
-                              onClick={() => setActiveTab(tab.id)}
-                              onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                              className={`min-h-11 flex-1 border-b-2 px-2 text-center text-sm font-bold transition-colors ${
-                                selected
-                                  ? 'border-[var(--mint)] text-[var(--mint)]'
-                                  : 'border-transparent text-[var(--mist)] hover:text-[var(--chalk)]'
-                              }`}
-                            >
-                              {tab.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setAskOpen(true)}
-                          className="min-h-11 rounded-[3px] border border-[var(--line)] bg-[var(--turf)] px-3.5 text-xs font-bold text-[var(--chalk)] hover:border-[var(--mint)]"
-                        >
-                          Ask the match
-                        </button>
-                      </div>
+                    <div
+                      role="tablist"
+                      aria-label="Match centre view"
+                      className="flex border-b border-[var(--line)]"
+                    >
+                      {(['feed', 'scorecard'] as const).map((view) => {
+                        const selected = desktopView === view;
+                        return (
+                          <button
+                            key={view}
+                            id={`desktop-tab-${view}`}
+                            role="tab"
+                            type="button"
+                            aria-selected={selected}
+                            aria-controls={`desktop-panel-${view}`}
+                            tabIndex={selected ? 0 : -1}
+                            onClick={() => setDesktopView(view)}
+                            onKeyDown={handleDesktopViewKeyDown}
+                            className={`min-h-11 border-b-2 px-5 text-sm font-bold uppercase tracking-wide transition-colors ${
+                              selected
+                                ? 'border-[var(--mint)] text-[var(--mint)]'
+                                : 'border-transparent text-[var(--mist)] hover:text-[var(--chalk)]'
+                            }`}
+                          >
+                            {view === 'feed' ? 'Live feed' : 'Scorecard'}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     <div
-                      id="panel-feed"
+                      id="desktop-panel-feed"
                       role="tabpanel"
-                      aria-labelledby="tab-feed"
-                      hidden={activeTab !== 'feed'}
+                      aria-labelledby="desktop-tab-feed"
+                      hidden={desktopView !== 'feed'}
                     >
+                      {desktopView === 'feed' && renderFeedPanel()}
+                    </div>
+                    <div
+                      id="desktop-panel-scorecard"
+                      role="tabpanel"
+                      aria-labelledby="desktop-tab-scorecard"
+                      hidden={desktopView !== 'scorecard'}
+                    >
+                      {desktopView === 'scorecard' && <Scorecard matchState={feed.matchState} />}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div id="panel-feed" role="region" aria-label="Live feed" hidden={activeTab !== 'feed'}>
                       {activeTab === 'feed' && renderFeedPanel()}
                     </div>
                     <div
+                      id="panel-scorecard"
+                      role="region"
+                      aria-label="Scorecard"
+                      hidden={activeTab !== 'scorecard'}
+                    >
+                      {activeTab === 'scorecard' && <Scorecard matchState={feed.matchState} />}
+                    </div>
+                    <div
                       id="panel-predict"
-                      role="tabpanel"
-                      aria-labelledby="tab-predict"
+                      role="region"
+                      aria-label="Predict next over"
                       hidden={activeTab !== 'predict'}
                       className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-4"
                     >
@@ -503,8 +492,8 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                     </div>
                     <div
                       id="panel-table"
-                      role="tabpanel"
-                      aria-labelledby="tab-table"
+                      role="region"
+                      aria-label="Leaderboard"
                       hidden={activeTab !== 'table'}
                       className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-4"
                     >
@@ -512,8 +501,8 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                     </div>
                     <div
                       id="panel-stands"
-                      role="tabpanel"
-                      aria-labelledby="tab-stands"
+                      role="region"
+                      aria-label="Stands chat"
                       hidden={activeTab !== 'stands'}
                       className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-4"
                     >
@@ -598,6 +587,12 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
               user={user}
               token={token}
               onRequireLogin={requireLogin}
+            />
+
+            <BottomNav
+              activeTab={activeTab}
+              onSelectTab={setActiveTab}
+              onOpenAsk={() => setAskOpen(true)}
             />
           </>
         )}
