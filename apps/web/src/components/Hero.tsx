@@ -202,10 +202,15 @@ const HERO_CSS = `
   font-weight: 800;
 }
 .kbz .lead {
-  max-width: 460px;
-  margin: clamp(6px, 1.2dvh, 16px) auto 0;
-  font-size: clamp(13px, 1.65dvh, 16.5px);
-  line-height: 1.45;
+  width: 100%;
+  max-width: min(680px, 92vw);
+  margin: clamp(10px, 1.6dvh, 20px) auto 0;
+  font-size: clamp(14px, min(3.4vw, 2dvh), 20px);
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.005em;
+  text-align: center;
+  text-wrap: balance;
   color: var(--mist);
 }
 .kbz .board {
@@ -875,7 +880,7 @@ export function CricketCrowdHero({
           <span>Live the moment.</span>
         </h1>
         <p className="lead">
-          Every delivery has a story. Every player has a moment. Experience cricket through a whole new lens.
+          Every delivery has a story. Every player has a moment.
         </p>
         <div className="board" aria-label="Mariners 142 for 3 after 16.3 overs.">
           <div className="meta">
