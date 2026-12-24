@@ -1,7 +1,15 @@
+import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { BallEvent } from '../../../packages/contract/src/index.ts';
+import {
+  AdminSimulatorStatusSchema,
+  AskResponseSchema,
+  HistoricMatchesResponseSchema,
+  type BallEvent,
+} from '../../../packages/contract/src/index.ts';
 import { applyBall, createInitialMatchState, foldBalls } from '../../../packages/engine/src/index.ts';
+import { createApiApp } from './app.ts';
+import { signAuthToken } from './auth/service.ts';
 import { InMemoryBus } from './bus/index.ts';
 import { MemoryMatchStore } from './db/index.ts';
 import { DemoSimulator } from './simulator/demo.ts';
@@ -134,4 +142,154 @@ test('DemoSimulator replays authentic deliveries, resumes after restart, rolls o
   await bus.close();
   await store.close();
   await legacyStore.close();
+});
+
+test('historic archive API, archive Ask, and role-enforced admin simulator controls work end-to-end', async () => {
+  const jwtSecret = 'test-secret-key-at-least-16-chars';
+  const store = new MemoryMatchStore();
+  const bus = new InMemoryBus();
+  await store.init();
+  const simulator = new DemoSimulator(store, bus, { intervalMs: 2500, inningsBreakMs: 0 });
+  await simulator.init();
+
+  const app = createApiApp({ store, simulator, bus, jwtSecret });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}`;
+
+  const fanToken = signAuthToken(
+    { id: 'fan-1', email: 'fan@example.com', name: 'Fan', role: 'fan' },
+    jwtSecret,
+  );
+  const adminToken = signAuthToken(
+    { id: 'admin-1', email: 'admin@example.com', name: 'Admin', role: 'admin' },
+    jwtSecret,
+  );
+
+  try {
+    // 1. Public list of all 4 historic classics
+    const listRes = await fetch(`${base}/api/replays`);
+    assert.equal(listRes.status, 200);
+    const listJson = HistoricMatchesResponseSchema.parse(await listRes.json());
+    assert.equal(listJson.replays.length, 4);
+    assert.equal(listJson.replays[0]?.sourceId, '1298150');
+    assert.equal(listJson.replays[0]?.innings1Score, '159/8');
+    assert.equal(listJson.replays[0]?.innings2Score, '160/6');
+    assert.equal(listJson.replays[0]?.resultText, 'India won by 4 wickets');
+
+    // 2. Archive payload returns full 251 deliveries and 404 for unknown ID
+    const archRes = await fetch(`${base}/api/replays/1298150`);
+    assert.equal(archRes.status, 200);
+    const archJson = (await archRes.json()) as { balls: BallEvent[]; state: { resultText: string } };
+    assert.equal(archJson.balls.length, 251);
+    assert.equal(archJson.state.resultText, 'India won by 4 wickets');
+
+    const missRes = await fetch(`${base}/api/replays/unknown`);
+    assert.equal(missRes.status, 404);
+
+    // 3. Ask the match on a historic archive requires auth and returns Kohli 82
+    const unauthAsk = await fetch(`${base}/api/matches/replay-1298150/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'Who is top scoring?' }),
+    });
+    assert.equal(unauthAsk.status, 401);
+
+    const askRes = await fetch(`${base}/api/matches/replay-1298150/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ question: 'Who is top scoring?' }),
+    });
+    assert.equal(askRes.status, 200);
+    const askJson = AskResponseSchema.parse(await askRes.json());
+    assert.match(askJson.answer, /Kohli/i);
+    assert.match(askJson.answer, /82/);
+
+    // 4. Fan cannot access admin simulator endpoints
+    const fanStatus = await fetch(`${base}/api/admin/simulator`, {
+      headers: { Authorization: `Bearer ${fanToken}` },
+    });
+    assert.equal(fanStatus.status, 403);
+
+    const fanSwitch = await fetch(`${base}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ action: 'switch_replay', replayId: '1415755' }),
+    });
+    assert.equal(fanSwitch.status, 403);
+
+    // 5. Admin simulator status & controls
+    const adminStatusRes = await fetch(`${base}/api/admin/simulator`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(adminStatusRes.status, 200);
+    const initStatus = AdminSimulatorStatusSchema.parse(await adminStatusRes.json());
+    assert.equal(initStatus.intervalMs, 2500);
+
+    const speedRes = await fetch(`${base}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'set_speed', intervalMs: 1000 }),
+    });
+    assert.equal(speedRes.status, 200);
+    const speedJson = (await speedRes.json()) as { status: unknown };
+    assert.equal(AdminSimulatorStatusSchema.parse(speedJson.status).intervalMs, 1000);
+
+    const switchRes = await fetch(`${base}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'switch_replay', replayId: '1415755' }),
+    });
+    assert.equal(switchRes.status, 200);
+    const switchJson = (await switchRes.json()) as { status: unknown };
+    const afterSwitch = AdminSimulatorStatusSchema.parse(switchJson.status);
+    assert.equal(afterSwitch.activeSourceId, '1415755');
+
+    const overRes = await fetch(`${base}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'step_over' }),
+    });
+    assert.equal(overRes.status, 200);
+    assert.equal(simulator.getState().innings1.legalBalls, 6);
+
+    const jumpRes = await fetch(`${base}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'jump_innings_2' }),
+    });
+    assert.equal(jumpRes.status, 200);
+    assert.equal(simulator.getState().currentInnings, 2);
+
+    const restartCycleBefore = simulator.getState().cycle;
+    const restartRes = await fetch(`${base}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'restart' }),
+    });
+    assert.equal(restartRes.status, 200);
+    const afterRestart = AdminSimulatorStatusSchema.parse(
+      ((await restartRes.json()) as { status: unknown }).status,
+    );
+    assert.equal(afterRestart.cycle, restartCycleBefore + 1);
+    assert.equal(afterRestart.activeSourceId, '1415755');
+
+    const nextRes = await fetch(`${base}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ action: 'next_match' }),
+    });
+    assert.equal(nextRes.status, 200);
+    const afterNext = AdminSimulatorStatusSchema.parse(
+      ((await nextRes.json()) as { status: unknown }).status,
+    );
+    assert.equal(afterNext.activeSourceId, '1298179');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await simulator.stop();
+    await bus.close();
+    await store.close();
+  }
 });

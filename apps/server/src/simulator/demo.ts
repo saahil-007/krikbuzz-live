@@ -21,7 +21,14 @@ import type { AiTextClient } from '../ai/client.ts';
 import { generateBallCommentary, generateInningsSummary } from '../ai/commentary.ts';
 import type { MessageBus } from '../bus/index.ts';
 import type { CommitBallInput, MatchStore } from '../db/index.ts';
-import { getMatchConfigForCycle, getReplayForCycle } from './matches.ts';
+import {
+  HISTORIC_REPLAYS,
+  getMatchConfigForCycle,
+  getReplayBySourceId,
+  getReplayForCycle,
+  getReplayIndexBySourceId,
+  type ReplayMatch,
+} from './matches.ts';
 
 // Deterministic Mulberry32 PRNG keyed by cycle + ball step so every scripted run is reproducible.
 function mulberry32(seed: number): () => number {
@@ -46,7 +53,7 @@ export interface DemoSimulatorOptions {
 
 export class DemoSimulator {
   private readonly matchId: string;
-  private readonly intervalMs: number;
+  private intervalMs: number;
   private readonly idlePauseEnabled: boolean;
   private readonly idleTimeoutMs: number;
   private readonly pauseAutoResumeMs: number;
@@ -64,6 +71,7 @@ export class DemoSimulator {
   private lastActivityAt = Date.now();
   private stepCount = 0;
   private divergedFromReplay = false;
+  private activeReplaySourceId: string | null = null;
   private inningsBreakUntil = 0;
   private readonly settledOverKeys = new Set<string>();
   private readonly summarizedInningsKeys = new Set<string>();
@@ -96,15 +104,20 @@ export class DemoSimulator {
       cycle: 1,
     });
 
-    const cycleCfg = getMatchConfigForCycle(match.cycle);
+    const cycleCfg = match.config ?? getMatchConfigForCycle(match.cycle);
     const existingBalls = await this.store.getCycleBalls(this.matchId, match.cycle);
 
-    // If persisted balls belong to an older lineup (e.g., switching from synthetic to historic replay),
-    // cleanly advance to a fresh cycle so players and scorecards never mix.
+    // Match persisted replay by title so admin-selected replays survive restarts seamlessly.
+    const matchedReplay = HISTORIC_REPLAYS.find((r) => r.config.title === cycleCfg.title) ?? null;
+    this.activeReplaySourceId = matchedReplay?.sourceId ?? null;
+
+    // If persisted balls belong to an older synthetic lineup (pre-replay), roll cleanly to a fresh replay cycle.
     const knownBatters = new Set([
       ...cycleCfg.innings1.battingOrder,
       ...cycleCfg.innings2.battingOrder,
     ]);
+    const isLegacySynthetic =
+      !matchedReplay && HISTORIC_REPLAYS.length > 0 && existingBalls.length > 0;
     const mismatchedLineup =
       existingBalls.length > 0 && !knownBatters.has(existingBalls[0]!.batter);
 
@@ -113,9 +126,17 @@ export class DemoSimulator {
     this.divergedFromReplay = false;
     this.inningsBreakUntil = 0;
 
-    if (mismatchedLineup || this.state.completed) {
+    if (isLegacySynthetic || mismatchedLineup || this.state.completed) {
       await this.startNextCycle();
     }
+  }
+
+  private resolveActiveReplay(cycle: number): ReplayMatch | null {
+    if (this.activeReplaySourceId) {
+      const override = getReplayBySourceId(this.activeReplaySourceId);
+      if (override) return override;
+    }
+    return getReplayForCycle(cycle);
   }
 
   getState(): EngineMatchState {
@@ -124,6 +145,32 @@ export class DemoSimulator {
 
   isPaused(): boolean {
     return this.paused;
+  }
+
+  getStatus() {
+    const activeReplay = this.resolveActiveReplay(this.state.cycle);
+    return {
+      matchId: this.matchId,
+      title: this.state.title,
+      cycle: this.state.cycle,
+      latestSeq: this.state.latestSeq,
+      paused: this.paused,
+      intervalMs: this.intervalMs,
+      activeSourceId: activeReplay?.sourceId ?? null,
+      divergedFromReplay: this.divergedFromReplay,
+      inInningsBreak: Date.now() < this.inningsBreakUntil,
+      activeViewers: this.activeViewers,
+    };
+  }
+
+  setSpeed(intervalMs: number): number {
+    this.intervalMs = Math.max(500, Math.min(10_000, Math.round(intervalMs)));
+    if (this.running && this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+      this.scheduleNextTick();
+    }
+    return this.intervalMs;
   }
 
   setViewerCount(viewers: number): void {
@@ -200,33 +247,116 @@ export class DemoSimulator {
 
   async step(forceWicket = false): Promise<BallEvent> {
     return this.store.withMatchLock(this.matchId, async () => {
+      return this.stepLocked(forceWicket);
+    });
+  }
+
+  async stepOver(): Promise<BallEvent | null> {
+    return this.store.withMatchLock(this.matchId, async () => {
       if (this.state.completed) {
         await this.startNextCycle();
       }
+      const startInn = this.state.currentInnings;
+      const startOver = (startInn === 2 && this.state.innings2 ? this.state.innings2 : this.state.innings1)
+        .currentOverNumber;
+      let last: BallEvent | null = null;
+      for (let i = 0; i < 18; i++) {
+        last = await this.stepLocked(false);
+        const curInn = this.state.currentInnings === 2 && this.state.innings2 ? this.state.innings2 : this.state.innings1;
+        if (this.state.completed || curInn.innings !== startInn || curInn.currentOverNumber !== startOver) {
+          break;
+        }
+      }
+      return last;
+    });
+  }
 
-      const cycle = this.state.cycle;
-      const cfg = getMatchConfigForCycle(cycle);
-      const innState =
-        this.state.currentInnings === 1
-          ? this.state.innings1
-          : (this.state.innings2 ?? this.state.innings1);
+  async jumpToInnings2(): Promise<BallEvent | null> {
+    return this.store.withMatchLock(this.matchId, async () => {
+      if (this.state.currentInnings === 2 && !this.state.completed) {
+        return null;
+      }
+      if (this.state.completed) {
+        await this.startNextCycle();
+      }
+      let last: BallEvent | null = null;
+      for (let i = 0; i < 160; i++) {
+        last = await this.stepLocked(false, { skipBreak: true, silentBackground: true });
+        if (this.state.currentInnings === 2) {
+          break;
+        }
+      }
+      // Step ball 1 of innings 2 so scoreboard & commentary immediately reflect the chase.
+      if (this.state.currentInnings === 2 && !this.state.completed) {
+        last = await this.stepLocked(false, { skipBreak: true });
+      }
+      return last;
+    });
+  }
 
-      const input = this.generateNextDelivery(cfg.matchId, cycle, innState, forceWicket);
+  async restartCycle(): Promise<BallEvent> {
+    return this.store.withMatchLock(this.matchId, async () => {
+      const current = this.resolveActiveReplay(this.state.cycle);
+      await this.startNextCycle(current?.sourceId ?? null);
+      return this.stepLocked(false);
+    });
+  }
 
-      // PRD Rule 2: Commit to database BEFORE broadcasting.
-      const committed = await this.store.commitBall({
-        ...input,
-        title: cfg.title,
-        teams: [cfg.innings1.team, cfg.innings2.team],
-        config: cfg,
-      });
+  async nextMatch(): Promise<BallEvent> {
+    return this.store.withMatchLock(this.matchId, async () => {
+      const current = this.resolveActiveReplay(this.state.cycle);
+      let nextSourceId: string | null = null;
+      if (HISTORIC_REPLAYS.length > 0) {
+        const curIdx = current ? getReplayIndexBySourceId(current.sourceId) : -1;
+        nextSourceId = HISTORIC_REPLAYS[(curIdx + 1) % HISTORIC_REPLAYS.length]!.sourceId;
+      }
+      await this.startNextCycle(nextSourceId);
+      return this.stepLocked(false);
+    });
+  }
 
-      this.state = applyBall(this.state, committed);
-      this.stepCount += 1;
+  async switchToReplay(sourceId: string): Promise<BallEvent | null> {
+    const replay = getReplayBySourceId(sourceId);
+    if (!replay) return null;
+    return this.store.withMatchLock(this.matchId, async () => {
+      await this.startNextCycle(replay.sourceId);
+      return this.stepLocked(false);
+    });
+  }
 
-      // PRD Rule 3: Never await an LLM on the ball path.
-      await this.bus.publish(this.matchId, committed);
+  private async stepLocked(
+    forceWicket = false,
+    opts?: { skipBreak?: boolean; silentBackground?: boolean },
+  ): Promise<BallEvent> {
+    if (this.state.completed) {
+      await this.startNextCycle();
+    }
 
+    const cycle = this.state.cycle;
+    const activeReplay = this.resolveActiveReplay(cycle);
+    const cfg = activeReplay?.config ?? getMatchConfigForCycle(cycle);
+    const innState =
+      this.state.currentInnings === 1
+        ? this.state.innings1
+        : (this.state.innings2 ?? this.state.innings1);
+
+    const input = this.generateNextDelivery(cfg.matchId, cycle, innState, forceWicket);
+
+    // PRD Rule 2: Commit to database BEFORE broadcasting.
+    const committed = await this.store.commitBall({
+      ...input,
+      title: cfg.title,
+      teams: [cfg.innings1.team, cfg.innings2.team],
+      config: cfg,
+    });
+
+    this.state = applyBall(this.state, committed);
+    this.stepCount += 1;
+
+    // PRD Rule 3: Never await an LLM on the ball path.
+    await this.bus.publish(this.matchId, committed);
+
+    if (!opts?.silentBackground) {
       // Schedule non-blocking commentary generation & persistence
       const stateSnapshot = this.state;
       this.trackBackground(this.emitBallCommentary(committed, stateSnapshot));
@@ -243,17 +373,23 @@ export class DemoSimulator {
         if (!this.summarizedInningsKeys.has(sumKey)) {
           this.summarizedInningsKeys.add(sumKey);
           this.trackBackground(this.emitInningsSummary(cycle, finishedInnings));
-          if (finishedInnings.innings === 1 && this.inningsBreakMs > 0) {
+          if (finishedInnings.innings === 1 && this.inningsBreakMs > 0 && !opts?.skipBreak) {
             this.inningsBreakUntil = Date.now() + this.inningsBreakMs;
           }
         }
       }
+    } else if (committed.innings === 1 && this.state.innings1.completed) {
+      const sumKey = `${cycle}:1`;
+      if (!this.summarizedInningsKeys.has(sumKey)) {
+        this.summarizedInningsKeys.add(sumKey);
+        this.trackBackground(this.emitInningsSummary(cycle, this.state.innings1));
+      }
+    }
 
-      // Settle any completed over idempotently after committing and broadcasting the ball.
-      await this.settleOverIfEnded(cycle, committed.innings, committed.over);
+    // Settle any completed over idempotently after committing and broadcasting the ball.
+    await this.settleOverIfEnded(cycle, committed.innings, committed.over);
 
-      return committed;
-    });
+    return committed;
   }
 
   private trackBackground(task: Promise<void>): void {
@@ -372,9 +508,17 @@ export class DemoSimulator {
     this.timer.unref?.();
   }
 
-  private async startNextCycle(): Promise<void> {
+  private async startNextCycle(explicitSourceId?: string | null): Promise<void> {
     const nextCycle = this.state.cycle + 1;
-    const nextCfg = getMatchConfigForCycle(nextCycle);
+    if (explicitSourceId !== undefined) {
+      this.activeReplaySourceId = explicitSourceId;
+    } else if (HISTORIC_REPLAYS.length > 0 && this.activeReplaySourceId) {
+      const curIdx = getReplayIndexBySourceId(this.activeReplaySourceId);
+      this.activeReplaySourceId =
+        HISTORIC_REPLAYS[(curIdx + 1) % HISTORIC_REPLAYS.length]!.sourceId;
+    }
+    const activeReplay = this.resolveActiveReplay(nextCycle);
+    const nextCfg = activeReplay?.config ?? getMatchConfigForCycle(nextCycle);
     this.state = createInitialMatchState(nextCfg, nextCycle);
     this.stepCount = 0;
     this.divergedFromReplay = false;
@@ -430,7 +574,7 @@ export class DemoSimulator {
 
     // Authentic historic Cricsheet ball-by-ball replay when available and not diverged by admin forceWicket
     if (!this.divergedFromReplay) {
-      const replay = getReplayForCycle(cycle);
+      const replay = this.resolveActiveReplay(cycle);
       const next = replay?.deliveries[this.stepCount];
       if (next) {
         return {

@@ -17,6 +17,15 @@ function formatClock(iso: string | null): string {
 }
 
 export function Shutter({ connection, lastOvers, missedCount, lastUpdatedAt }: ShutterProps) {
+  if (connection === 'archive') {
+    return (
+      <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-[var(--mist)]">
+        <span className="inline-block h-2 w-2 rounded-full bg-[var(--mist)]" aria-hidden="true" />
+        <span>Final · Archive</span>
+      </div>
+    );
+  }
+
   if (connection === 'live') {
     return (
       <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-[var(--mint)]">

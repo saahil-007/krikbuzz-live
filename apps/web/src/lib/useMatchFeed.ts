@@ -27,7 +27,7 @@ import {
 import { apiUrl, wsUrl } from './api.ts';
 import { detectMilestones, type MilestoneEvent } from './milestones.ts';
 
-export type ConnectionState = 'live' | 'reconnecting' | 'catching_up' | 'offline';
+export type ConnectionState = 'live' | 'reconnecting' | 'catching_up' | 'offline' | 'archive';
 
 const PredictionsListResponseSchema = z.object({
   predictions: z.array(PredictionRecordSchema),
@@ -127,9 +127,17 @@ function fallbackLine(ball: BallEvent): string {
   return `${ball.batter} takes ${ball.runsBat} run${ball.runsBat === 1 ? '' : 's'} off ${ball.bowler}.`;
 }
 
+export interface ArchiveMeta {
+  date: string;
+  venue: string;
+  attribution: string;
+}
+
 export interface LiveFeedState {
   loading: boolean;
   error: string | null;
+  isArchive: boolean;
+  archiveMeta: ArchiveMeta | null;
   summary: MatchSummary | null;
   matchState: EngineMatchState | null;
   balls: BallEvent[];
@@ -153,8 +161,12 @@ export interface LiveFeedState {
 }
 
 export function useMatchFeed(matchId: string, token: string | null = null): LiveFeedState {
+  const isArchive = matchId.startsWith('replay-');
+  const archiveSourceId = isArchive ? matchId.slice('replay-'.length) : '';
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [archiveMeta, setArchiveMeta] = useState<ArchiveMeta | null>(null);
   const [summary, setSummary] = useState<MatchSummary | null>(null);
   const [matchState, setMatchState] = useState<EngineMatchState | null>(null);
   const [balls, setBalls] = useState<BallEvent[]>([]);
@@ -165,7 +177,11 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
   const [lastSettled, setLastSettled] = useState<OverSettledWs | null>(null);
   const [inningsSummaries, setInningsSummaries] = useState<Partial<Record<1 | 2, InningsSummaryWs>>>({});
   const [connection, setConnection] = useState<ConnectionState>(
-    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
+    isArchive
+      ? 'archive'
+      : typeof navigator !== 'undefined' && !navigator.onLine
+        ? 'offline'
+        : 'reconnecting',
   );
   const [missedCount, setMissedCount] = useState(0);
   const [viewers, setViewers] = useState(1);
@@ -226,10 +242,10 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
   );
 
   useEffect(() => {
-    if (!loading) {
+    if (!loading && !isArchive) {
       void refreshLeaderboardAndPredictions(token);
     }
-  }, [token, matchId, loading, refreshLeaderboardAndPredictions]);
+  }, [token, matchId, isArchive, loading, refreshLeaderboardAndPredictions]);
 
   useEffect(() => {
     let disposed = false;
@@ -450,7 +466,58 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
     const boot = async () => {
       setLoading(true);
       setError(null);
+      setArchiveMeta(null);
+      setLastSettled(null);
+      setInningsSummaries({});
+      setMilestones([]);
       try {
+        if (isArchive) {
+          const res = await fetch(apiUrl(`/api/replays/${encodeURIComponent(archiveSourceId)}`));
+          if (!res.ok) {
+            throw new Error("Couldn't load this historic match.");
+          }
+          const archive = (await res.json()) as SnapshotResponse & {
+            balls: BallEvent[];
+            date?: string;
+            venue?: string;
+            attribution?: string;
+          };
+          if (disposed) return;
+
+          const cfg = buildConfigFromSnapshot(archive);
+          configRef.current = cfg;
+          cycleRef.current = 1;
+          const allBalls = Array.isArray(archive.balls) ? archive.balls : archive.state.recentBalls;
+          const folded = foldBalls(cfg, allBalls, 1);
+          stateRef.current = folded;
+          lastSeqRef.current = allBalls.at(-1)?.seq ?? archive.match.latestSeq;
+
+          setArchiveMeta({
+            date: archive.date ?? '',
+            venue: archive.venue ?? '',
+            attribution: archive.attribution ?? 'Cricsheet (CC BY 3.0)',
+          });
+          setSummary(archive.match);
+          setMatchState(folded);
+          setBalls(allBalls);
+          setChatMessages([]);
+          setLeaderboard({ rows: [], me: null });
+          setPredictions([]);
+          setLastUpdatedAt(allBalls.at(-1)?.ts ?? null);
+          setConnection('archive');
+
+          const initComm: Record<number, { text: string; source: 'ai' | 'template' }> = {};
+          for (const b of allBalls) {
+            initComm[b.seq] = {
+              text: b.commentary ?? fallbackLine(b),
+              source: b.commentary ? 'ai' : 'template',
+            };
+          }
+          setCommentaryMap(initComm);
+          setLoading(false);
+          return;
+        }
+
         const res = await fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}`));
         if (!res.ok) {
           throw new Error("Couldn't load the feed.");
@@ -570,7 +637,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
     };
 
     const handleOnline = () => {
-      if (disposed) return;
+      if (disposed || isArchive) return;
       if (!ws || ws.readyState === WebSocket.CLOSED) {
         if (reconnectTimer) clearTimeout(reconnectTimer);
         connectSocket();
@@ -578,11 +645,11 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
     };
 
     const handleOffline = () => {
-      if (!disposed) setConnection('offline');
+      if (!disposed && !isArchive) setConnection('offline');
     };
 
     const handleVisibility = () => {
-      if (disposed || document.visibilityState !== 'visible') return;
+      if (disposed || isArchive || document.visibilityState !== 'visible') return;
       if (!ws || ws.readyState === WebSocket.CLOSED) {
         if (reconnectTimer) clearTimeout(reconnectTimer);
         connectSocket();
@@ -603,7 +670,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [matchId, epoch, refreshLeaderboardAndPredictions]);
+  }, [matchId, isArchive, archiveSourceId, epoch, refreshLeaderboardAndPredictions]);
 
   const submitPrediction = useCallback(
     async (innings: 1 | 2, over: number, bucket: Bucket): Promise<PredictionRecord> => {
@@ -666,6 +733,8 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
   return {
     loading,
     error,
+    isArchive,
+    archiveMeta,
     summary,
     matchState,
     balls,

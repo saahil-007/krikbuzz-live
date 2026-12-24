@@ -238,23 +238,25 @@ export function Scorebox({
             lastUpdatedAt={lastUpdatedAt}
           />
         </div>
-        <button
-          type="button"
-          onClick={() => void toggleAlerts()}
-          aria-pressed={!muted}
-          className={`inline-flex min-h-11 items-center gap-1.5 rounded-[3px] border px-2.5 text-xs font-medium transition-colors ${
-            muted
-              ? 'border-[var(--line)] text-[var(--mist)] hover:border-[var(--chalk)] hover:text-[var(--chalk)]'
-              : 'border-[var(--mint)]/70 text-[var(--mint)] hover:border-[var(--mint)]'
-          }`}
-        >
-          {muted ? (
-            <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <Bell className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          <span>{muted ? 'Milestone alerts off' : 'Milestone alerts on'}</span>
-        </button>
+        {connection !== 'archive' && (
+          <button
+            type="button"
+            onClick={() => void toggleAlerts()}
+            aria-pressed={!muted}
+            className={`inline-flex min-h-11 items-center gap-1.5 rounded-[3px] border px-2.5 text-xs font-medium transition-colors ${
+              muted
+                ? 'border-[var(--line)] text-[var(--mist)] hover:border-[var(--chalk)] hover:text-[var(--chalk)]'
+                : 'border-[var(--mint)]/70 text-[var(--mint)] hover:border-[var(--mint)]'
+            }`}
+          >
+            {muted ? (
+              <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{muted ? 'Milestone alerts off' : 'Milestone alerts on'}</span>
+          </button>
+        )}
       </div>
 
       {/* Deduplicated milestone toast (wickets, 50/100, 3-fer/5-fer, team milestones, innings end) */}
@@ -313,7 +315,8 @@ export function Scorebox({
           <p>Run rate {inn.runRate}</p>
           {inn.target !== null && (
             <p className="text-[var(--mint)]">
-              Target {inn.target} · Req {inn.requiredRate ?? '—'}
+              Target {inn.target}
+              {!matchState.completed ? ` · Req ${inn.requiredRate ?? '—'}` : ''}
             </p>
           )}
         </div>

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
+  AdminSimulatorStatusSchema,
   AskRequestSchema,
   AskResponseSchema,
   BallsResponseSchema,
@@ -9,6 +10,7 @@ import {
   ChatMessageSchema,
   ChatPostRequestSchema,
   ChatWsSchema,
+  HistoricMatchesResponseSchema,
   LeaderboardResponseSchema,
   MatchesResponseSchema,
   PredictionRecordSchema,
@@ -24,6 +26,11 @@ import type { MessageBus } from '../bus/index.ts';
 import type { MatchStore, StoredMatch } from '../db/index.ts';
 import { ChatModerator, UserSlidingWindowLimiter } from '../moderation/index.ts';
 import type { DemoSimulator } from '../simulator/demo.ts';
+import {
+  buildReplayArchivePayload,
+  getReplayBySourceId,
+  listHistoricSummaries,
+} from '../simulator/matches.ts';
 
 const SinceQuerySchema = z.object({
   since: z.coerce.number().int().nonnegative().optional().default(0),
@@ -77,6 +84,23 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
       }),
     );
     res.status(200).json(MatchesResponseSchema.parse({ matches }));
+  });
+
+  router.get('/replays', (_req: Request, res: Response) => {
+    onActivity?.();
+    const replays = listHistoricSummaries();
+    res.status(200).json(HistoricMatchesResponseSchema.parse({ replays }));
+  });
+
+  router.get('/replays/:sourceId', (req: Request, res: Response) => {
+    onActivity?.();
+    const sourceId = String(req.params.sourceId);
+    const replay = getReplayBySourceId(sourceId);
+    if (!replay) {
+      res.status(404).json({ error: 'Historic match not found' });
+      return;
+    }
+    res.status(200).json(buildReplayArchivePayload(replay));
   });
 
   router.get('/matches/:id', async (req: Request, res: Response) => {
@@ -330,15 +354,28 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
       async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
-        const match = await store.getMatch(matchId);
-        if (!match) {
-          res.status(404).json({ error: 'Match not found' });
-          return;
-        }
-
         const parsed = AskRequestSchema.safeParse(req.body ?? {});
         if (!parsed.success) {
           res.status(400).json({ error: 'Question must be between 1 and 280 characters.' });
+          return;
+        }
+
+        if (matchId.startsWith('replay-')) {
+          const replay = getReplayBySourceId(matchId.slice('replay-'.length));
+          if (!replay) {
+            res.status(404).json({ error: 'Historic match not found' });
+            return;
+          }
+          const archive = buildReplayArchivePayload(replay);
+          const state = foldBalls(archive.state.config, archive.balls, 1);
+          const answer = await askTheMatch(parsed.data.question, state, archive.balls, aiClient);
+          res.status(200).json(AskResponseSchema.parse(answer));
+          return;
+        }
+
+        const match = await store.getMatch(matchId);
+        if (!match) {
+          res.status(404).json({ error: 'Match not found' });
           return;
         }
 
@@ -346,6 +383,19 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
         const state = foldBalls(match.config, cycleBalls, match.cycle);
         const answer = await askTheMatch(parsed.data.question, state, cycleBalls, aiClient);
         res.status(200).json(AskResponseSchema.parse(answer));
+      },
+    );
+
+    router.get(
+      '/admin/simulator',
+      requireAuth(jwtSecret),
+      requireRole('admin'),
+      (_req: Request, res: Response) => {
+        if (!simulator) {
+          res.status(404).json({ error: 'Match simulator not found' });
+          return;
+        }
+        res.status(200).json(AdminSimulatorStatusSchema.parse(simulator.getStatus()));
       },
     );
 
@@ -366,25 +416,67 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
           return;
         }
 
-        const { action } = parsed.data;
+        const { action, replayId, intervalMs } = parsed.data;
         if (action === 'pause') {
           await simulator.pause(true);
-          res.status(200).json({ ok: true, action, paused: simulator.isPaused() });
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), status: simulator.getStatus() });
           return;
         }
         if (action === 'resume') {
           await simulator.resume();
-          res.status(200).json({ ok: true, action, paused: simulator.isPaused() });
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), status: simulator.getStatus() });
+          return;
+        }
+        if (action === 'set_speed') {
+          if (typeof intervalMs !== 'number') {
+            res.status(400).json({ error: 'intervalMs is required for set_speed' });
+            return;
+          }
+          simulator.setSpeed(intervalMs);
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), status: simulator.getStatus() });
+          return;
+        }
+        if (action === 'switch_replay') {
+          if (!replayId) {
+            res.status(400).json({ error: 'replayId is required for switch_replay' });
+            return;
+          }
+          const ball = await simulator.switchToReplay(replayId);
+          if (!ball) {
+            res.status(404).json({ error: 'Historic match not found' });
+            return;
+          }
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball, status: simulator.getStatus() });
+          return;
+        }
+        if (action === 'step_over') {
+          const ball = await simulator.stepOver();
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball, status: simulator.getStatus() });
+          return;
+        }
+        if (action === 'jump_innings_2') {
+          const ball = await simulator.jumpToInnings2();
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball, status: simulator.getStatus() });
+          return;
+        }
+        if (action === 'restart') {
+          const ball = await simulator.restartCycle();
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball, status: simulator.getStatus() });
+          return;
+        }
+        if (action === 'next_match') {
+          const ball = await simulator.nextMatch();
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball, status: simulator.getStatus() });
           return;
         }
         if (action === 'wicket') {
           const ball = await simulator.step(true);
-          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball });
+          res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball, status: simulator.getStatus() });
           return;
         }
 
         const ball = await simulator.step(false);
-        res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball });
+        res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball, status: simulator.getStatus() });
       },
     );
   }

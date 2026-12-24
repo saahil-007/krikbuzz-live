@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Bucket, SimulateAction, User } from '../../../../packages/contract/src/index.ts';
+import type {
+  AdminSimulatorStatus,
+  Bucket,
+  User,
+} from '../../../../packages/contract/src/index.ts';
 import {
   formatPredictionLabel,
   getPredictionTarget,
 } from '../../../../packages/engine/src/index.ts';
+import {
+  AdminControlBar,
+  fetchAdminSimulatorStatus,
+} from '../components/AdminControlBar.tsx';
 import { AskSheet } from '../components/AskSheet.tsx';
 import { BallMark, ReadTheMarksKey } from '../components/BallMark.tsx';
 import { BottomNav, type MatchTab } from '../components/BottomNav.tsx';
@@ -13,7 +21,6 @@ import { Scorebox } from '../components/Scorebox.tsx';
 import { StandsList } from '../components/StandsList.tsx';
 import { TopNav } from '../components/TopNav.tsx';
 import { useMatchFeed } from '../lib/useMatchFeed.ts';
-import { apiUrl } from '../lib/api.ts';
 
 interface MatchCentreProps {
   matchId: string;
@@ -24,14 +31,15 @@ interface MatchCentreProps {
 }
 
 export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: MatchCentreProps) {
+  const isArchiveRoute = matchId.startsWith('replay-');
   const feed = useMatchFeed(matchId, token);
-  const [activeTab, setActiveTab] = useState<MatchTab>('feed');
-  const [desktopView, setDesktopView] = useState<'feed' | 'scorecard'>('feed');
+  const [activeTab, setActiveTab] = useState<MatchTab>(isArchiveRoute ? 'scorecard' : 'feed');
+  const [desktopView, setDesktopView] = useState<'feed' | 'scorecard'>(
+    isArchiveRoute ? 'scorecard' : 'feed',
+  );
   const [askOpen, setAskOpen] = useState(false);
   const [stickyVisible, setStickyVisible] = useState(false);
-  const [simStatus, setSimStatus] = useState<string | null>(null);
-  const [simBusy, setSimBusy] = useState(false);
-  const [simPaused, setSimPaused] = useState(false);
+  const [adminStatus, setAdminStatus] = useState<AdminSimulatorStatus | null>(null);
   const [predictBusy, setPredictBusy] = useState(false);
   const [predictError, setPredictError] = useState<string | null>(null);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
@@ -61,47 +69,31 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
     return () => obs.disconnect();
   }, [feed.loading, feed.error]);
 
+  useEffect(() => {
+    setActiveTab(isArchiveRoute ? 'scorecard' : 'feed');
+    setDesktopView(isArchiveRoute ? 'scorecard' : 'feed');
+  }, [matchId, isArchiveRoute]);
+
+  const isLiveAdmin = user?.role === 'admin' && matchId === 'demo' && Boolean(token);
+
+  useEffect(() => {
+    if (!isLiveAdmin || !token) {
+      setAdminStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchAdminSimulatorStatus(token)
+      .then((s) => {
+        if (!cancelled && s) setAdminStatus(s);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [isLiveAdmin, token, feed.summary?.cycle, feed.summary?.latestSeq]);
+
   const requireLogin = () => {
     onNavigate(`/login?returnTo=${encodeURIComponent(`/m/${matchId}`)}`);
-  };
-
-  const triggerSimulate = async (action: SimulateAction) => {
-    if (!token) return;
-    setSimBusy(true);
-    setSimStatus(null);
-    try {
-      const res = await fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/simulate`), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action }),
-      });
-      const json = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        paused?: boolean;
-      };
-      if (!res.ok) {
-        throw new Error(json.error || 'Could not update simulator.');
-      }
-      if (typeof json.paused === 'boolean') {
-        setSimPaused(json.paused);
-      }
-      setSimStatus(
-        action === 'pause'
-          ? 'Paused (auto-resumes in 60 s).'
-          : action === 'resume'
-            ? 'Resumed 2.5 s feed.'
-            : action === 'wicket'
-              ? 'Forced wicket delivery.'
-              : 'Stepped one delivery.',
-      );
-    } catch (err) {
-      setSimStatus((err as Error).message);
-    } finally {
-      setSimBusy(false);
-    }
   };
 
   const handleDesktopViewKeyDown = (e: React.KeyboardEvent) => {
@@ -158,7 +150,9 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
           Ball-by-ball feed
         </h2>
         <span className="text-xs text-[var(--mist)]">
-          {feed.viewers} {feed.viewers === 1 ? 'viewer' : 'viewers'} live
+          {feed.isArchive
+            ? `${feed.balls.length} deliveries recorded`
+            : `${feed.viewers} ${feed.viewers === 1 ? 'viewer' : 'viewers'} live`}
         </span>
       </div>
 
@@ -213,7 +207,10 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                     {comm?.text ?? `${ball.bowler} to ${ball.batter}.`}
                   </p>
                   <p className="mt-1 text-xs text-[var(--mist)]">
-                    {ball.bowler} to {ball.batter} · Cycle {ball.cycle}
+                    {ball.bowler} to {ball.batter}
+                    {feed.isArchive
+                      ? ` · Innings ${ball.innings}`
+                      : ` · Cycle ${ball.cycle}`}
                   </p>
                 </div>
               </li>
@@ -304,6 +301,30 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
     );
   };
 
+  const renderArchiveNotice = (sectionTitle: string) => (
+    <div className="space-y-3 text-left">
+      <h3 className="font-display text-[22px] font-extrabold uppercase leading-none text-[var(--chalk)]">
+        {sectionTitle}
+      </h3>
+      <p className="text-sm leading-relaxed text-[var(--mist)]">
+        This is a completed historic archive. Open the live match to lock over predictions, climb
+        the leaderboard, and chat in the stands.
+      </p>
+      <a
+        href="/m/demo"
+        onClick={(e) => {
+          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            onNavigate('/m/demo');
+          }
+        }}
+        className="inline-flex min-h-11 items-center rounded-[3px] bg-[var(--mint)] px-4 text-sm font-bold text-[var(--on-light)] hover:bg-[#cbece0]"
+      >
+        Open live match →
+      </a>
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-[var(--night)] text-[var(--chalk)]">
       <TopNav
@@ -346,8 +367,30 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
           </div>
         ) : (
           <>
+            {feed.isArchive && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--line)] bg-[var(--turf)] px-4 py-2.5 text-xs text-[var(--mist)]">
+                <a
+                  href="/matches"
+                  onClick={(e) => {
+                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                      e.preventDefault();
+                      onNavigate('/matches');
+                    }
+                  }}
+                  className="font-bold uppercase tracking-wide text-[var(--mint)] hover:underline"
+                >
+                  ← All matches
+                </a>
+                <span>
+                  {[feed.archiveMeta?.date, feed.archiveMeta?.venue, feed.archiveMeta?.attribution]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-6 min-[900px]:grid-cols-12">
-              {/* Left column (Scorebox + Admin controls + Feed) */}
+              {/* Left column (Scorebox + Admin controls + Feed/Scorecard) */}
               <div className="space-y-6 min-[900px]:col-span-7">
                 <div ref={scoreSentinelRef}>
                   <Scorebox
@@ -361,44 +404,15 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                   />
                 </div>
 
-                {user?.role === 'admin' && matchId === 'demo' && (
-                  <section
-                    aria-label="Admin simulator controls"
-                    className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-4"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wide text-[var(--mint)]">
-                        Admin simulator
-                      </span>
-                      {simStatus && <span className="text-xs text-[var(--mist)]">{simStatus}</span>}
-                    </div>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={simBusy}
-                        onClick={() => void triggerSimulate('step')}
-                        className="min-h-11 rounded-[3px] bg-[var(--mint)] px-4 text-sm font-bold text-[var(--on-light)] hover:bg-[#cbece0] disabled:opacity-50"
-                      >
-                        Step ball
-                      </button>
-                      <button
-                        type="button"
-                        disabled={simBusy}
-                        onClick={() => void triggerSimulate('wicket')}
-                        className="min-h-11 rounded-[3px] border border-[var(--leather)] px-4 text-sm font-bold text-[var(--leather)] hover:bg-[var(--leather)] hover:text-[var(--on-light)] disabled:opacity-50"
-                      >
-                        Wicket
-                      </button>
-                      <button
-                        type="button"
-                        disabled={simBusy}
-                        onClick={() => void triggerSimulate(simPaused ? 'resume' : 'pause')}
-                        className="min-h-11 rounded-[3px] border border-[var(--line)] px-4 text-sm font-medium text-[var(--chalk)] hover:border-[var(--chalk)] disabled:opacity-50"
-                      >
-                        {simPaused ? 'Resume' : 'Pause'}
-                      </button>
-                    </div>
-                  </section>
+                {isLiveAdmin && token && (
+                  <AdminControlBar
+                    token={token}
+                    status={adminStatus}
+                    onStatusChange={(next) => setAdminStatus(next)}
+                    onNavigate={onNavigate}
+                    showSwitchMatchLink
+                    heading="Admin simulator"
+                  />
                 )}
 
                 {isDesktop ? (
@@ -427,7 +441,11 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                                 : 'border-transparent text-[var(--mist)] hover:text-[var(--chalk)]'
                             }`}
                           >
-                            {view === 'feed' ? 'Live feed' : 'Scorecard'}
+                            {view === 'feed'
+                              ? feed.isArchive
+                                ? 'Ball-by-ball'
+                                : 'Live feed'
+                              : 'Scorecard'}
                           </button>
                         );
                       })}
@@ -470,25 +488,28 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                       hidden={activeTab !== 'predict'}
                       className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-4"
                     >
-                      {activeTab === 'predict' && (
-                        <PredictSlots
-                          innings={predictTarget.innings}
-                          nextOver={predictTarget.over}
-                          user={user}
-                          onRequireLogin={requireLogin}
-                          onSelectBucket={handlePredict}
-                          selectedBucket={activePrediction?.bucket ?? null}
-                          locked={Boolean(activePrediction)}
-                          busy={predictBusy}
-                          statusMessage={
-                            activePrediction
-                              ? `Locked ${formatPredictionLabel(activePrediction.bucket)} for over ${predictTarget.over} · Innings ${predictTarget.innings}.`
-                              : null
-                          }
-                          errorMessage={predictError}
-                          settledSummary={settledSummary}
-                        />
-                      )}
+                      {activeTab === 'predict' &&
+                        (feed.isArchive ? (
+                          renderArchiveNotice('Predictions closed')
+                        ) : (
+                          <PredictSlots
+                            innings={predictTarget.innings}
+                            nextOver={predictTarget.over}
+                            user={user}
+                            onRequireLogin={requireLogin}
+                            onSelectBucket={handlePredict}
+                            selectedBucket={activePrediction?.bucket ?? null}
+                            locked={Boolean(activePrediction)}
+                            busy={predictBusy}
+                            statusMessage={
+                              activePrediction
+                                ? `Locked ${formatPredictionLabel(activePrediction.bucket)} for over ${predictTarget.over} · Innings ${predictTarget.innings}.`
+                                : null
+                            }
+                            errorMessage={predictError}
+                            settledSummary={settledSummary}
+                          />
+                        ))}
                     </div>
                     <div
                       id="panel-table"
@@ -497,7 +518,10 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                       hidden={activeTab !== 'table'}
                       className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-4"
                     >
-                      {activeTab === 'table' && renderTablePanel()}
+                      {activeTab === 'table' &&
+                        (feed.isArchive
+                          ? renderArchiveNotice('Leaderboard')
+                          : renderTablePanel())}
                     </div>
                     <div
                       id="panel-stands"
@@ -506,14 +530,17 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                       hidden={activeTab !== 'stands'}
                       className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-4"
                     >
-                      {activeTab === 'stands' && (
-                        <StandsList
-                          messages={feed.chatMessages}
-                          user={user}
-                          onRequireLogin={requireLogin}
-                          onSend={feed.sendChat}
-                        />
-                      )}
+                      {activeTab === 'stands' &&
+                        (feed.isArchive ? (
+                          renderArchiveNotice('Stands chat')
+                        ) : (
+                          <StandsList
+                            messages={feed.chatMessages}
+                            user={user}
+                            onRequireLogin={requireLogin}
+                            onSend={feed.sendChat}
+                          />
+                        ))}
                     </div>
                   </div>
                 )}
@@ -540,41 +567,49 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                     </button>
                   </div>
 
-                  <div className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5">
-                    <PredictSlots
-                      innings={predictTarget.innings}
-                      nextOver={predictTarget.over}
-                      user={user}
-                      onRequireLogin={requireLogin}
-                      onSelectBucket={handlePredict}
-                      selectedBucket={activePrediction?.bucket ?? null}
-                      locked={Boolean(activePrediction)}
-                      busy={predictBusy}
-                      statusMessage={
-                        activePrediction
-                          ? `Locked ${formatPredictionLabel(activePrediction.bucket)} for over ${predictTarget.over} · Innings ${predictTarget.innings}.`
-                          : null
-                      }
-                      errorMessage={predictError}
-                      settledSummary={settledSummary}
-                    />
-                  </div>
+                  {feed.isArchive ? (
+                    <div className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5">
+                      {renderArchiveNotice('Historic archive')}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5">
+                        <PredictSlots
+                          innings={predictTarget.innings}
+                          nextOver={predictTarget.over}
+                          user={user}
+                          onRequireLogin={requireLogin}
+                          onSelectBucket={handlePredict}
+                          selectedBucket={activePrediction?.bucket ?? null}
+                          locked={Boolean(activePrediction)}
+                          busy={predictBusy}
+                          statusMessage={
+                            activePrediction
+                              ? `Locked ${formatPredictionLabel(activePrediction.bucket)} for over ${predictTarget.over} · Innings ${predictTarget.innings}.`
+                              : null
+                          }
+                          errorMessage={predictError}
+                          settledSummary={settledSummary}
+                        />
+                      </div>
 
-                  <div className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5">
-                    {renderTablePanel()}
-                  </div>
+                      <div className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5">
+                        {renderTablePanel()}
+                      </div>
 
-                  <div className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5">
-                    <h3 className="mb-3 font-display text-[24px] font-extrabold uppercase leading-none text-[var(--chalk)]">
-                      Stands
-                    </h3>
-                    <StandsList
-                      messages={feed.chatMessages}
-                      user={user}
-                      onRequireLogin={requireLogin}
-                      onSend={feed.sendChat}
-                    />
-                  </div>
+                      <div className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5">
+                        <h3 className="mb-3 font-display text-[24px] font-extrabold uppercase leading-none text-[var(--chalk)]">
+                          Stands
+                        </h3>
+                        <StandsList
+                          messages={feed.chatMessages}
+                          user={user}
+                          onRequireLogin={requireLogin}
+                          onSend={feed.sendChat}
+                        />
+                      </div>
+                    </>
+                  )}
                 </aside>
               )}
             </div>

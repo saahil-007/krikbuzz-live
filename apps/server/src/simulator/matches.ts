@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ExtraType, Wicket } from '../../../../packages/contract/src/index.ts';
-import type { MatchConfig } from '../../../../packages/engine/src/index.ts';
+import type {
+  BallEvent,
+  ExtraType,
+  HistoricMatchSummary,
+  MatchSummary,
+  Wicket,
+} from '../../../../packages/contract/src/index.ts';
+import { foldBalls, type MatchConfig } from '../../../../packages/engine/src/index.ts';
 
 export interface ReplayDelivery {
   innings: 1 | 2;
@@ -180,6 +186,107 @@ export function getReplayForCycle(cycle: number): ReplayMatch | null {
   if (HISTORIC_REPLAYS.length === 0) return null;
   const idx = ((cycle - 1) % HISTORIC_REPLAYS.length + HISTORIC_REPLAYS.length) % HISTORIC_REPLAYS.length;
   return HISTORIC_REPLAYS[idx] ?? null;
+}
+
+export function getReplayBySourceId(sourceId: string): ReplayMatch | null {
+  return HISTORIC_REPLAYS.find((r) => r.sourceId === sourceId) ?? null;
+}
+
+export function getReplayIndexBySourceId(sourceId: string): number {
+  return HISTORIC_REPLAYS.findIndex((r) => r.sourceId === sourceId);
+}
+
+export function buildReplayBalls(replay: ReplayMatch): BallEvent[] {
+  const baseTs = replay.date ? Date.parse(`${replay.date}T14:00:00.000Z`) : Date.now();
+  return replay.deliveries.map((d, idx) => ({
+    type: 'ball' as const,
+    seq: idx + 1,
+    matchId: `replay-${replay.sourceId}`,
+    cycle: 1,
+    innings: d.innings,
+    over: d.over,
+    ballInOver: d.ballInOver,
+    legal: d.legal,
+    batter: d.batter,
+    nonStriker: d.nonStriker,
+    bowler: d.bowler,
+    runsBat: d.runsBat,
+    extraType: d.extraType,
+    extraRuns: d.extraRuns,
+    wicket: d.wicket,
+    commentary: null,
+    ts: new Date(baseTs + idx * 45_000).toISOString(),
+  }));
+}
+
+let cachedSummaries: HistoricMatchSummary[] | null = null;
+
+export function listHistoricSummaries(): HistoricMatchSummary[] {
+  if (cachedSummaries) return cachedSummaries;
+  cachedSummaries = HISTORIC_REPLAYS.map((replay) => {
+    const balls = buildReplayBalls(replay);
+    const state = foldBalls(replay.config, balls, 1);
+    return {
+      id: `replay-${replay.sourceId}`,
+      sourceId: replay.sourceId,
+      title: replay.config.title,
+      date: replay.date,
+      venue: replay.venue,
+      attribution: replay.attribution,
+      teams: [replay.config.innings1.team, replay.config.innings2.team],
+      innings1Score: `${state.innings1.runs}/${state.innings1.wickets}`,
+      innings1Overs: state.innings1.overs,
+      innings2Score: state.innings2 ? `${state.innings2.runs}/${state.innings2.wickets}` : '0/0',
+      innings2Overs: state.innings2?.overs ?? '0.0',
+      resultText: state.resultText,
+      totalDeliveries: replay.deliveries.length,
+    };
+  });
+  return cachedSummaries;
+}
+
+export function buildReplayArchivePayload(replay: ReplayMatch) {
+  const balls = buildReplayBalls(replay);
+  const archiveConfig: MatchConfig = {
+    ...replay.config,
+    matchId: `replay-${replay.sourceId}`,
+  };
+  const state = foldBalls(archiveConfig, balls, 1);
+  const activeInn = state.innings2 ?? state.innings1;
+  const match: MatchSummary = {
+    id: `replay-${replay.sourceId}`,
+    title: replay.config.title,
+    teams: [replay.config.innings1.team, replay.config.innings2.team],
+    status: 'completed',
+    cycle: 1,
+    latestSeq: balls.length,
+    innings: activeInn.innings,
+    runs: activeInn.runs,
+    wickets: activeInn.wickets,
+    overs: activeInn.overs,
+    runRate: activeInn.runRate,
+    target: activeInn.target,
+  };
+  return {
+    match,
+    attribution: replay.attribution,
+    date: replay.date,
+    venue: replay.venue,
+    balls,
+    state: {
+      matchId: state.matchId,
+      title: state.title,
+      cycle: 1,
+      latestSeq: balls.length,
+      config: archiveConfig,
+      currentInnings: state.currentInnings,
+      innings1: state.innings1,
+      innings2: state.innings2,
+      completed: state.completed,
+      resultText: state.resultText,
+      recentBalls: balls.slice(-36),
+    },
+  };
 }
 
 export function getMatchConfigForCycle(cycle: number): MatchConfig {

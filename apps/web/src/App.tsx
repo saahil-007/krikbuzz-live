@@ -56,7 +56,7 @@ export default function App() {
   }
 
   if (pathname === '/matches') {
-    return <Matches user={user} onNavigate={navigate} onLogout={logout} />;
+    return <Matches user={user} token={token} onNavigate={navigate} onLogout={logout} />;
   }
 
   const matchRoute = pathname.match(/^\/m\/([^/]+)$/);

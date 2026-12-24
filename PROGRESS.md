@@ -62,6 +62,12 @@
   - Wired `HISTORIC_REPLAYS` & `getReplayForCycle` in `apps/server/src/simulator/matches.ts` (`node:fs` loader safe for Node native type-stripping) and upgraded `DemoSimulator` to replay real deliveries ball-by-ball with 12 s innings-break pause, automatic rollover off stale synthetic cycles on restart, and clean `forceWicket` divergence fallback.
   - Added `apps/server/src/replay.test.ts` (49/49 tests passing), verified live replay (`Pakistan vs England`, `BA Stokes` opening over to `Mohammad Rizwan` & `Babar Azam`) in Chromium (`Errors: 0, Warnings: 0`).
 
+- **Live & Historic `/matches` Browser, Archive View & Expanded Admin Controls:**
+  - Extended `packages/contract/src/match.ts` (`SimulateActionSchema`, `HistoricMatchSummarySchema`, `AdminSimulatorStatusSchema`) and added `GET /api/replays`, `GET /api/replays/:sourceId`, archive `POST /api/matches/replay-:sourceId/ask`, and admin-only `GET /api/admin/simulator` plus expanded `POST /api/matches/:id/simulate` actions (`step`, `step_over`, `wicket`, `pause`, `resume`, `jump_innings_2`, `next_match`, `restart`, `switch_replay`, `set_speed`).
+  - Upgraded `/apps/web/src/pages/Matches.tsx` with `All` / `Live` / `Historic` filter tabs, Live Now card, 4 Cricsheet T20WC classic archive cards with final two-innings scores and `View scorecard →` links, cleaned venue strings, and admin-only `Play live` + `AdminControlBar`.
+  - Added read-only historic archive support in `useMatchFeed.ts`, `Shutter.tsx` (`Final · Archive`), `Scorebox.tsx`, and `MatchCentre.tsx` (defaulting to Scorecard with both innings, slidable `OverRail`, ball-by-ball feed, and grounded Ask the match) plus shared `AdminControlBar` on `/m/demo`.
+  - Verified with 50/50 tests (`npm test`), clean `compile_applet` + `lint_applet`, and desktop/mobile Chromium checks (`scrollWidth: 390 === innerWidth: 390`, `Errors: 0, Warnings: 0`).
+
 ## Next
 - Set `REDIS_URL` on your backend host if running 2+ horizontally scaled instances.
 

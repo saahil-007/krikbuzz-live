@@ -82,13 +82,62 @@ export const MatchesResponseSchema = z.object({
 });
 export type MatchesResponse = z.infer<typeof MatchesResponseSchema>;
 
-export const SimulateActionSchema = z.enum(['step', 'pause', 'resume', 'wicket']);
+export const SimulateActionSchema = z.enum([
+  'step',
+  'step_over',
+  'pause',
+  'resume',
+  'wicket',
+  'jump_innings_2',
+  'restart',
+  'next_match',
+  'switch_replay',
+  'set_speed',
+]);
 export type SimulateAction = z.infer<typeof SimulateActionSchema>;
 
 export const SimulateRequestSchema = z.object({
   action: SimulateActionSchema.optional().default('step'),
+  replayId: z.string().min(1).max(40).optional(),
+  intervalMs: z.number().int().min(500).max(10000).optional(),
 });
 export type SimulateRequest = z.infer<typeof SimulateRequestSchema>;
+
+export const HistoricMatchSummarySchema = z.object({
+  id: z.string().min(1),
+  sourceId: z.string().min(1),
+  title: z.string().min(1),
+  date: z.string(),
+  venue: z.string(),
+  attribution: z.string(),
+  teams: z.tuple([TeamInfoSchema, TeamInfoSchema]),
+  innings1Score: z.string(),
+  innings1Overs: z.string(),
+  innings2Score: z.string(),
+  innings2Overs: z.string(),
+  resultText: z.string().nullable(),
+  totalDeliveries: z.number().int().nonnegative(),
+});
+export type HistoricMatchSummary = z.infer<typeof HistoricMatchSummarySchema>;
+
+export const HistoricMatchesResponseSchema = z.object({
+  replays: z.array(HistoricMatchSummarySchema),
+});
+export type HistoricMatchesResponse = z.infer<typeof HistoricMatchesResponseSchema>;
+
+export const AdminSimulatorStatusSchema = z.object({
+  matchId: z.string().min(1),
+  title: z.string().min(1),
+  cycle: z.number().int().positive(),
+  latestSeq: z.number().int().nonnegative(),
+  paused: z.boolean(),
+  intervalMs: z.number().int().positive(),
+  activeSourceId: z.string().nullable(),
+  divergedFromReplay: z.boolean(),
+  inInningsBreak: z.boolean(),
+  activeViewers: z.number().int().nonnegative(),
+});
+export type AdminSimulatorStatus = z.infer<typeof AdminSimulatorStatusSchema>;
 
 // Strictly forbids "seq" on commentary events per PRD section 8 (uses ballSeq only).
 export const CommentaryWsSchema = z.strictObject({
