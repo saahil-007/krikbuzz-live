@@ -1,0 +1,6 @@
+{
+  "name": "Krikbuzz Live",
+  "description": "A real-time, night-match T20 cricket score centre with live ball-by-ball updates, over predictions, fan chat, and data-grounded match answers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

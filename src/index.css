@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@theme {
+  /* Night Match tokens (dark only, slightly lifted night turf for crisp legibility) */
+  --color-night: #17201a;
+  --color-turf: #202c25;
+  --color-line: #414e46;
+  --color-chalk: #f3f4f6;
+  --color-mint: #b9e4d1;
+  --color-mist: #b2bdb7;
+  --color-leather: #f0787f;
+  --color-on-light: #121814;
+
+  --font-display: "Barlow Condensed", Impact, sans-serif;
+  --font-sans: "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+}
+
+:root {
+  --night: #17201a;
+  --turf: #202c25;
+  --line: #414e46;
+  --chalk: #f3f4f6;
+  --mint: #b9e4d1;
+  --mist: #b2bdb7;
+  --leather: #f0787f;
+  --on-light: #121814;
+  color-scheme: dark;
+}
+
+html,
+body {
+  background-color: var(--night);
+  color: var(--chalk);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+:focus-visible {
+  outline: 2px solid var(--chalk);
+  outline-offset: 2px;
+}
+
+@keyframes kbzDrop {
+  from {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+}
+
+@keyframes kbzSwingIn {
+  from {
+    transform: translateY(-90%);
+    opacity: 0.25;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes kbzHang {
+  from {
+    transform: translateY(-10px);
+    opacity: 0.2;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes kbzKnock {
+  0% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-3px);
+  }
+  40% {
+    transform: translateX(3px);
+  }
+  60% {
+    transform: translateX(-2px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
