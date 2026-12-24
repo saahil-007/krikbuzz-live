@@ -256,55 +256,107 @@ export function Matches({ user, token = null, onNavigate, onLogout }: MatchesPro
                   </div>
                 ) : (
                   <ul className="space-y-3">
-                    {matches.map((m) => (
-                      <li key={m.id}>
-                        <a
-                          href={`/m/${encodeURIComponent(m.id)}`}
-                          onClick={(e) => {
-                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                              e.preventDefault();
-                              onNavigate(`/m/${encodeURIComponent(m.id)}`);
-                            }
-                          }}
-                          className="group flex flex-col gap-3 rounded-[3px] border border-[var(--mint)]/45 bg-[var(--turf)] p-5 transition-colors hover:border-[var(--mint)] sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wide text-[var(--mint)]">
-                              <span
-                                className={`h-2 w-2 rounded-full ${
-                                  m.status === 'paused' ? 'bg-[var(--mist)]' : 'bg-[var(--mint)]'
-                                }`}
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {m.status === 'paused'
-                                  ? 'Paused'
-                                  : m.status === 'live'
-                                    ? 'Live'
-                                    : 'Completed'}
+                    {matches.map((m) => {
+                      const inn1Score = m.innings1Score ?? (m.innings === 1 ? `${m.runs}/${m.wickets}` : null);
+                      const inn1Overs = m.innings1Overs ?? (m.innings === 1 ? m.overs : null);
+                      const inn2Score = m.innings2Score ?? (m.innings === 2 ? `${m.runs}/${m.wickets}` : null);
+                      const inn2Overs = m.innings2Overs ?? (m.innings === 2 ? m.overs : null);
+                      const statusLine = m.resultText
+                        ? m.resultText
+                        : m.inInningsBreak
+                          ? `Innings break · Target ${(m.target ?? m.runs + 1)}`
+                          : m.runsNeeded !== null &&
+                              m.runsNeeded !== undefined &&
+                              m.ballsRemaining !== null &&
+                              m.ballsRemaining !== undefined
+                            ? `${m.teams[1].shortName} need ${m.runsNeeded} from ${m.ballsRemaining} balls · Target ${m.target}`
+                            : `Innings ${m.innings} · ${m.overs} overs · Run rate ${m.runRate}`;
+
+                      return (
+                        <li key={m.id}>
+                          <a
+                            href={`/m/${encodeURIComponent(m.id)}`}
+                            onClick={(e) => {
+                              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                                e.preventDefault();
+                                onNavigate(`/m/${encodeURIComponent(m.id)}`);
+                              }
+                            }}
+                            className="group block rounded-[3px] border border-[var(--mint)]/45 bg-[var(--turf)] p-5 transition-colors hover:border-[var(--mint)]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase tracking-wide text-[var(--mint)]">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`h-2 w-2 rounded-full ${
+                                    m.status === 'paused' ? 'bg-[var(--mist)]' : 'bg-[var(--mint)]'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {m.status === 'paused'
+                                    ? 'Paused'
+                                    : m.inInningsBreak
+                                      ? 'Innings break'
+                                      : m.status === 'live'
+                                        ? `Live · Inn ${m.innings}`
+                                        : 'Completed'}
+                                </span>
+                                <span className="text-[var(--mist)]">· Cycle {m.cycle}</span>
+                              </div>
+                              <span className="text-sm font-bold normal-case text-[var(--mint)] group-hover:underline">
+                                Open match →
                               </span>
-                              <span className="text-[var(--mist)]">· Cycle {m.cycle}</span>
                             </div>
-                            <h3 className="mt-1.5 font-display text-[28px] font-extrabold uppercase leading-tight text-[var(--chalk)] group-hover:text-[var(--mint)] sm:text-[32px]">
+
+                            <h3 className="mt-2 font-display text-[26px] font-extrabold uppercase leading-tight text-[var(--chalk)] group-hover:text-[var(--mint)] sm:text-[30px]">
                               {m.teams[0].name} vs {m.teams[1].name}
                             </h3>
-                            <p className="mt-1 text-sm text-[var(--mist)]">
-                              Innings {m.innings} · {m.overs} overs · Run rate {m.runRate}
-                              {m.target !== null ? ` · Target ${m.target}` : ''}
-                            </p>
-                          </div>
 
-                          <div className="flex items-baseline justify-between gap-4 sm:shrink-0 sm:flex-col sm:items-end">
-                            <span className="font-display text-4xl font-extrabold tabular-nums text-[var(--chalk)]">
-                              {m.runs}/{m.wickets}
-                            </span>
-                            <span className="text-sm font-bold text-[var(--mint)]">
-                              Open match →
-                            </span>
-                          </div>
-                        </a>
-                      </li>
-                    ))}
+                            {/* Both teams' scores */}
+                            <dl className="mt-3 grid grid-cols-1 gap-2 border-y border-[var(--line)]/70 py-3 sm:grid-cols-2 sm:gap-6">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <dt className="text-sm font-medium text-[var(--chalk)]">
+                                  {m.teams[0].name}
+                                </dt>
+                                <dd className="font-display text-2xl font-extrabold tabular-nums text-[var(--chalk)]">
+                                  {inn1Score ?? '—'}{' '}
+                                  {inn1Overs && (
+                                    <span className="font-sans text-xs font-normal text-[var(--mist)]">
+                                      ({inn1Overs})
+                                    </span>
+                                  )}
+                                </dd>
+                              </div>
+                              <div className="flex items-baseline justify-between gap-2">
+                                <dt className="text-sm font-medium text-[var(--mist)]">
+                                  {m.teams[1].name}
+                                </dt>
+                                <dd className="font-display text-2xl font-extrabold tabular-nums text-[var(--chalk)]">
+                                  {inn2Score ? (
+                                    <>
+                                      {inn2Score}{' '}
+                                      {inn2Overs && (
+                                        <span className="font-sans text-xs font-normal text-[var(--mist)]">
+                                          ({inn2Overs})
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span className="font-sans text-xs font-medium uppercase tracking-wide text-[var(--mist)]">
+                                      Yet to bat
+                                    </span>
+                                  )}
+                                </dd>
+                              </div>
+                            </dl>
+
+                            <p className="mt-2.5 text-sm font-medium text-[var(--mint)]">
+                              {statusLine}
+                            </p>
+                          </a>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </section>

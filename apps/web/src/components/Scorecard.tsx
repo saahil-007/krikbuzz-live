@@ -200,8 +200,13 @@ export function Scorecard({ matchState }: ScorecardProps) {
     setSelectedInnings(matchState.currentInnings);
   }, [matchState.cycle, matchState.currentInnings]);
 
-  const activeInn =
-    selectedInnings === 2 && matchState.innings2 ? matchState.innings2 : matchState.innings1;
+  const inn1 = matchState.innings1;
+  const inn2 = matchState.innings2;
+  const activeInn = selectedInnings === 2 && inn2 ? inn2 : inn1;
+  const inn2Started = Boolean(
+    inn2 && (inn2.legalBalls > 0 || inn2.runs > 0 || inn2.wickets > 0 || inn2.completed),
+  );
+  const inInningsBreak = inn1.completed && !matchState.completed && !inn2Started;
 
   return (
     <div className="space-y-4 text-left">
@@ -209,13 +214,10 @@ export function Scorecard({ matchState }: ScorecardProps) {
         <h2 className="font-display text-[28px] font-extrabold uppercase leading-none text-[var(--chalk)]">
           Scorecard
         </h2>
-        {matchState.innings2 && (
-          <div role="tablist" aria-label="Innings selector" className="flex gap-1.5">
+        {inn2 ? (
+          <div role="tablist" aria-label="Innings selector" className="flex flex-wrap gap-1.5">
             {([1, 2] as const).map((innNum) => {
-              const team =
-                innNum === 1
-                  ? matchState.innings1.battingTeam
-                  : matchState.innings2!.battingTeam;
+              const target = innNum === 1 ? inn1 : inn2;
               const active = selectedInnings === innNum;
               return (
                 <button
@@ -224,21 +226,43 @@ export function Scorecard({ matchState }: ScorecardProps) {
                   type="button"
                   aria-selected={active}
                   onClick={() => setSelectedInnings(innNum)}
-                  className={`min-h-10 rounded-[3px] border px-3 text-xs font-bold uppercase transition-colors ${
+                  className={`min-h-10 rounded-[3px] border px-3 text-xs font-bold uppercase tabular-nums transition-colors ${
                     active
                       ? 'border-[var(--mint)] bg-[var(--mint)] text-[var(--on-light)]'
                       : 'border-[var(--line)] bg-[var(--turf)] text-[var(--mist)] hover:text-[var(--chalk)]'
                   }`}
                 >
-                  Inn {innNum} · {team.shortName}
+                  Inn {innNum} · {target.battingTeam.shortName} {target.runs}/{target.wickets}
                 </button>
               );
             })}
           </div>
+        ) : (
+          <span className="text-xs font-medium uppercase tracking-wide text-[var(--mist)]">
+            {inn1.bowlingTeam.name} yet to bat
+          </span>
         )}
       </div>
 
+      {inInningsBreak && selectedInnings === 2 && inn2 && (
+        <div
+          role="status"
+          className="rounded-[3px] border border-[var(--mint)]/55 bg-[var(--turf)] px-4 py-3 text-sm text-[var(--chalk)]"
+        >
+          <strong className="uppercase tracking-wide text-[var(--mint)]">Innings break</strong> ·{' '}
+          {inn1.battingTeam.name} finished on {inn1.runs}/{inn1.wickets} ({inn1.overs} ov). Target{' '}
+          {inn1.runs + 1} for {inn2.battingTeam.name}.
+        </div>
+      )}
+
       <InningsCard inn={activeInn} />
+
+      {!inn2 && (
+        <p className="rounded-[3px] border border-dashed border-[var(--line)] bg-[var(--turf)]/60 px-4 py-3 text-xs text-[var(--mist)]">
+          Second innings ({inn1.bowlingTeam.name} batting) begins after {inn1.battingTeam.name}{' '}
+          completes {matchState.config.maxOvers ?? 20} overs or loses 10 wickets.
+        </p>
+      )}
     </div>
   );
 }

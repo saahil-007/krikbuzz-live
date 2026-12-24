@@ -163,25 +163,68 @@ export function Scorebox({
     }
   };
 
+  const inn1 = matchState.innings1;
+  const inn2 = matchState.innings2;
+  const inn2Started = Boolean(
+    inn2 && (inn2.legalBalls > 0 || inn2.runs > 0 || inn2.wickets > 0 || inn2.completed),
+  );
+  const inInningsBreak = inn1.completed && !matchState.completed && !inn2Started;
   const inn =
-    matchState.currentInnings === 2 && matchState.innings2
-      ? matchState.innings2
-      : matchState.innings1;
+    matchState.currentInnings === 2 && inn2 ? inn2 : inn1;
+
+  const [railInnings, setRailInnings] = useState<1 | 2>(matchState.currentInnings);
+
+  useEffect(() => {
+    setRailInnings(matchState.currentInnings);
+  }, [matchState.cycle, matchState.currentInnings]);
+
+  const railInn = railInnings === 2 && inn2 ? inn2 : inn1;
+
+  const maxBalls = (matchState.config.maxOvers ?? 20) * 6;
+  const runsNeeded =
+    inn2 && inn2.target !== null && !matchState.completed
+      ? Math.max(0, inn2.target - inn2.runs)
+      : null;
+  const ballsRemaining =
+    inn2 && inn2.target !== null && !matchState.completed
+      ? Math.max(0, maxBalls - inn2.legalBalls)
+      : null;
+
+  const phaseLabel = matchState.completed
+    ? 'Final'
+    : inInningsBreak
+      ? 'Innings break'
+      : matchState.currentInnings === 2
+        ? 'Innings 2 · Chase'
+        : 'Innings 1';
 
   const strikerStats = inn.batters[inn.striker];
   const nonStrikerStats = inn.batters[inn.nonStriker];
   const bowlerStats = inn.bowlers[inn.currentBowler];
-  const currentBalls: BallEvent[] = inn.currentOverBalls;
+  const currentBalls: BallEvent[] = railInn.currentOverBalls;
 
-  const spokenBoard = `${inn.battingTeam.name} ${inn.runs} for ${inn.wickets} after ${inn.overs} overs.`;
+  const spokenBoard = inn2
+    ? `${inn1.battingTeam.name} ${inn1.runs} for ${inn1.wickets} (${inn1.overs}). ${inn2.battingTeam.name} ${inn2.runs} for ${inn2.wickets} after ${inn2.overs} overs.`
+    : `${inn1.battingTeam.name} ${inn1.runs} for ${inn1.wickets} after ${inn1.overs} overs.`;
 
   if (stickyCollapsed) {
     return (
       <div
-        className="flex h-14 items-center justify-between border-b border-[var(--line)] bg-[var(--turf)] px-4 text-left"
+        className="flex h-14 items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--turf)] px-4 text-left"
         aria-label={spokenBoard}
       >
-        <div className="flex min-w-0 items-baseline gap-3">
+        <div className="flex min-w-0 items-baseline gap-2.5 sm:gap-3">
+          {inn2 && (
+            <span className="hidden items-baseline gap-1.5 text-xs text-[var(--mist)] sm:inline-flex">
+              <span className="font-bold uppercase text-[var(--chalk)]/80">
+                {inn1.battingTeam.shortName}
+              </span>
+              <span className="tabular-nums">
+                {inn1.runs}/{inn1.wickets} ({inn1.overs})
+              </span>
+              <span aria-hidden="true">·</span>
+            </span>
+          )}
           <span className="font-display text-lg font-extrabold uppercase text-[var(--chalk)]">
             {inn.battingTeam.shortName}
           </span>
@@ -228,15 +271,20 @@ export function Scorebox({
         {muted ? '' : announcement}
       </div>
 
-      {/* Top row: Shutter + milestone alerts toggle */}
+      {/* Top row: Shutter + Innings phase + milestone alerts toggle */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
           <Shutter
             connection={connection}
             lastOvers={inn.overs}
             missedCount={missedCount}
             lastUpdatedAt={lastUpdatedAt}
           />
+          {connection !== 'archive' && (
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--mist)]">
+              · {phaseLabel}
+            </span>
+          )}
         </div>
         {connection !== 'archive' && (
           <button
@@ -290,21 +338,37 @@ export function Scorebox({
         </div>
       )}
 
-      {/* Team names header */}
-      <div className="flex items-baseline justify-between gap-2">
-        <div className="flex items-baseline gap-2">
+      {/* Both teams scoreboard strip */}
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div className="flex flex-wrap items-baseline gap-2">
           <h2 className="font-display text-2xl font-extrabold uppercase leading-none text-[var(--chalk)] sm:text-[28px]">
             {inn.battingTeam.name}
           </h2>
-          {inn.freeHit && (
+          {inn.freeHit && !matchState.completed && (
             <span className="rounded-[3px] bg-[var(--mint)] px-1.5 py-0.5 text-[11px] font-bold uppercase text-[var(--on-light)]">
               Free hit
             </span>
           )}
         </div>
-        <span className="font-display text-xl font-extrabold uppercase leading-none text-[var(--mist)] sm:text-2xl">
-          {inn.bowlingTeam.name}
-        </span>
+
+        {/* Opponent team WITH its completed score (or Yet to bat in Innings 1) */}
+        <div className="text-right">
+          <span className="block font-display text-xl font-extrabold uppercase leading-none text-[var(--mist)] sm:text-2xl">
+            {inn.bowlingTeam.name}
+          </span>
+          {matchState.currentInnings === 2 && inn2 ? (
+            <span className="mt-0.5 block font-display text-lg font-extrabold tabular-nums leading-none text-[var(--chalk)]/85">
+              {inn1.runs}/{inn1.wickets}{' '}
+              <span className="font-sans text-xs font-normal text-[var(--mist)]">
+                ({inn1.overs} ov)
+              </span>
+            </span>
+          ) : (
+            <span className="mt-0.5 block text-[11px] uppercase tracking-wide text-[var(--mist)]">
+              Yet to bat
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Hand-hung solid score plates */}
@@ -316,35 +380,99 @@ export function Scorebox({
           {inn.target !== null && (
             <p className="text-[var(--mint)]">
               Target {inn.target}
-              {!matchState.completed ? ` · Req ${inn.requiredRate ?? '—'}` : ''}
+              {!matchState.completed && !inInningsBreak ? ` · Req ${inn.requiredRate ?? '—'}` : ''}
             </p>
           )}
         </div>
       </div>
 
-      {/* Slidable over-by-over ball rail */}
-      <div className="mt-4">
-        <OverRail balls={currentBalls} overNumber={inn.currentOverNumber} inningsState={inn} />
+      {/* Innings break / live chase equation / match result status strip */}
+      {matchState.resultText ? (
+        <p className="mt-3 rounded-[3px] border border-[var(--mint)]/45 bg-[var(--night)]/70 px-3 py-2 text-sm font-bold text-[var(--mint)]">
+          {matchState.resultText}
+        </p>
+      ) : inInningsBreak && inn2 ? (
+        <div
+          role="status"
+          className="mt-3 rounded-[3px] border border-[var(--mint)]/55 bg-[var(--night)]/75 px-3 py-2 text-sm"
+        >
+          <span className="font-bold uppercase tracking-wide text-[var(--mint)]">
+            Innings break
+          </span>{' '}
+          <span className="text-[var(--chalk)]">
+            · {inn1.battingTeam.shortName} posted {inn1.runs}/{inn1.wickets} ({inn1.overs}).{' '}
+            {inn2.battingTeam.shortName} need {inn1.runs + 1} to win.
+          </span>
+        </div>
+      ) : (
+        runsNeeded !== null &&
+        ballsRemaining !== null &&
+        inn2 && (
+          <p className="mt-3 rounded-[3px] border border-[var(--line)] bg-[var(--night)]/60 px-3 py-2 text-sm font-medium text-[var(--chalk)]">
+            <strong className="text-[var(--mint)]">{inn2.battingTeam.shortName}</strong> need{' '}
+            <strong className="tabular-nums">{runsNeeded}</strong>{' '}
+            {runsNeeded === 1 ? 'run' : 'runs'} from{' '}
+            <strong className="tabular-nums">{ballsRemaining}</strong>{' '}
+            {ballsRemaining === 1 ? 'ball' : 'balls'}
+          </p>
+        )
+      )}
+
+      {/* Slidable over-by-over ball rail with Inn 1 / Inn 2 switcher when chase exists */}
+      <div className="mt-4 space-y-2">
+        {inn2 && inn2Started && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-[var(--mist)]">
+              Over-by-over
+            </span>
+            <div role="tablist" aria-label="Over rail innings" className="flex gap-1">
+              {([1, 2] as const).map((innNum) => {
+                const targetInn = innNum === 1 ? inn1 : inn2;
+                const active = railInnings === innNum;
+                return (
+                  <button
+                    key={innNum}
+                    role="tab"
+                    type="button"
+                    aria-selected={active}
+                    onClick={() => setRailInnings(innNum)}
+                    className={`min-h-7 rounded-[3px] border px-2 text-[11px] font-bold uppercase transition-colors ${
+                      active
+                        ? 'border-[var(--mint)] bg-[var(--mint)] text-[var(--on-light)]'
+                        : 'border-[var(--line)] bg-[var(--night)] text-[var(--mist)] hover:text-[var(--chalk)]'
+                    }`}
+                  >
+                    Inn {innNum} · {targetInn.battingTeam.shortName}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <OverRail
+          key={`rail-${matchState.cycle}-${railInnings}`}
+          balls={currentBalls}
+          overNumber={railInn.currentOverNumber}
+          inningsState={railInn}
+        />
       </div>
 
       {/* Striker / Non-striker & Bowler line */}
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[var(--line)] pt-3 text-sm">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="font-bold text-[var(--chalk)]">
-            {inn.striker}* {strikerStats?.runs ?? 0} ({strikerStats?.balls ?? 0})
-          </span>
+      {!inInningsBreak && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[var(--line)] pt-3 text-sm">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-bold text-[var(--chalk)]">
+              {inn.striker}* {strikerStats?.runs ?? 0} ({strikerStats?.balls ?? 0})
+            </span>
+            <span className="text-[var(--mist)]">
+              {inn.nonStriker} {nonStrikerStats?.runs ?? 0} ({nonStrikerStats?.balls ?? 0})
+            </span>
+          </div>
           <span className="text-[var(--mist)]">
-            {inn.nonStriker} {nonStrikerStats?.runs ?? 0} ({nonStrikerStats?.balls ?? 0})
+            {inn.currentBowler} {bowlerStats?.wickets ?? 0}/{bowlerStats?.runsConceded ?? 0} (
+            {bowlerStats?.overs ?? '0.0'})
           </span>
         </div>
-        <span className="text-[var(--mist)]">
-          {inn.currentBowler} {bowlerStats?.wickets ?? 0}/{bowlerStats?.runsConceded ?? 0} (
-          {bowlerStats?.overs ?? '0.0'})
-        </span>
-      </div>
-
-      {matchState.resultText && (
-        <p className="mt-2 text-sm font-bold text-[var(--mint)]">{matchState.resultText}</p>
       )}
     </section>
   );

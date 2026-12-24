@@ -175,6 +175,27 @@ const HERO_CSS = `
   font-weight: 500;
   font-size: 15px;
   color: var(--mist);
+  white-space: nowrap;
+}
+.kbz .nav-actions {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 2vw, 18px);
+}
+.kbz .nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 6px;
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--mint);
+  white-space: nowrap;
+}
+.kbz .nav-link:hover {
+  text-decoration: underline;
 }
 .kbz .hero-copy {
   position: relative;
@@ -847,32 +868,37 @@ export function CricketCrowdHero({
         <a className="brand disp" href="/" onClick={(e) => handleLink(e, '/')}>
           Krikbuzz Live
         </a>
-        {user ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span className="signin" style={{ padding: 0 }}>
-              {user.name}
-            </span>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="signin"
-              style={{
-                background: 'transparent',
-                border: '1px solid var(--line)',
-                borderRadius: '3px',
-                padding: '0 12px',
-                cursor: 'pointer',
-                color: 'var(--chalk)',
-              }}
-            >
-              Sign out
-            </button>
-          </div>
-        ) : (
-          <a className="signin" href="/login" onClick={(e) => handleLink(e, '/login')}>
-            Sign in
+        <div className="nav-actions">
+          <a className="nav-link" href="/matches" onClick={(e) => handleLink(e, '/matches')}>
+            Matches
           </a>
-        )}
+          {user ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <span className="signin" style={{ padding: 0 }}>
+                {user.name}
+              </span>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="signin"
+                style={{
+                  background: 'transparent',
+                  border: '1px solid var(--line)',
+                  borderRadius: '3px',
+                  padding: '0 12px',
+                  cursor: 'pointer',
+                  color: 'var(--chalk)',
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+          ) : (
+            <a className="signin" href="/login" onClick={(e) => handleLink(e, '/login')}>
+              Sign in
+            </a>
+          )}
+        </div>
       </header>
       <div className="hero-copy">
         <h1>

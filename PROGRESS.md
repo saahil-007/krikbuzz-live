@@ -68,6 +68,17 @@
   - Added read-only historic archive support in `useMatchFeed.ts`, `Shutter.tsx` (`Final · Archive`), `Scorebox.tsx`, and `MatchCentre.tsx` (defaulting to Scorecard with both innings, slidable `OverRail`, ball-by-ball feed, and grounded Ask the match) plus shared `AdminControlBar` on `/m/demo`.
   - Verified with 50/50 tests (`npm test`), clean `compile_applet` + `lint_applet`, and desktop/mobile Chromium checks (`scrollWidth: 390 === innerWidth: 390`, `Errors: 0, Warnings: 0`).
 
+- **Always-Accessible `/matches` Navigation & Dual-Innings Flow Polish:**
+  - Exposed `/matches` across every viewport: added `Matches` link in `Hero.tsx` header, removed `hidden sm:flex` in `TopNav.tsx` so mobile header always shows `Matches`, added `All matches` link on `Landing.tsx`, and rendered `← All matches` + live innings phase bar on both live `/m/demo` and archive `/m/replay-*` inside `MatchCentre.tsx`.
+  - Extended `MatchSummarySchema` (`innings1Score`/`Overs`, `innings2Score`/`Overs`, `runsNeeded`, `ballsRemaining`, `inInningsBreak`, `resultText`) in contract, server `buildSummary`, archive payloads, and live `useMatchFeed` updates (storing up to 260 live balls).
+  - Upgraded `Scorebox.tsx`, `Matches.tsx` Live Now card, `Scorecard.tsx`, and `MatchCentre.tsx` feed to display **both teams' scores** in all states (`Innings 1` / `Yet to bat`, `Innings break` banner, `Innings 2 · Chase` equation `need X runs from Y balls`, and `Final` result), plus `Inn 1` / `Inn 2` switchers for both `OverRail` and the ball-by-ball feed.
+  - Verified with 50/50 tests, clean `compile_applet` + `lint_applet`, and desktop/mobile Chromium checks (`scrollWidth: 390 === innerWidth: 390`, `Errors: 0, Warnings: 0`).
+
+- **Natural "Ask the match" Analyst & Grounded Win Outlook:**
+  - Upgraded `apps/server/src/ai/ask.ts` (keeping the 13 frozen `AskIntent`/`AskRouterOutputSchema` intents untouched, adding optional `label` on `AskResponseSchema`) with warm conversational replies (`hi`, `hello`, `thanks`, `help`), calibrated data-backed win chances / projected score / innings-break outlook (`computeWinAssessment`), balanced 3-over momentum analysis (`buildMomentumReply` / `getRecentForm`), grounded `aiClient.generateText` analyst commentary for open-ended match questions (with automatic momentum fallback when no LLM provider is configured), and polite non-irritating replies for external/weather queries.
+  - Updated `apps/web/src/components/AskSheet.tsx` with `Win chances?` & `Momentum?` chips, dynamic response labels, calmer `Match desk` badge styling, and friendlier analyst copy.
+  - Added and updated tests in `apps/server/src/phase5.test.ts` (51/51 passing), verified live responses across both `/m/demo` and `/m/replay-1298150`, and checked the rendered `AskSheet` dialog in headless Chromium (`Errors: 0, Warnings: 0`).
+
 ## Next
 - Set `REDIS_URL` on your backend host if running 2+ horizontally scaled instances.
 

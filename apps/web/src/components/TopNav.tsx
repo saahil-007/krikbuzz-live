@@ -18,23 +18,23 @@ export function TopNav({ user, onNavigate, onLogout, currentPath }: TopNavProps)
 
   return (
     <header className="border-b border-[var(--line)] bg-[var(--night)]">
-      <div className="mx-auto flex max-w-[1240px] items-center justify-between gap-4 px-6 py-3">
-        <div className="flex items-center gap-6">
+      <div className="mx-auto flex max-w-[1240px] items-center justify-between gap-2 px-4 py-3 sm:gap-4 sm:px-6">
+        <div className="flex min-w-0 items-center gap-3 sm:gap-6">
           <a
             href="/"
             onClick={(e) => link(e, '/')}
-            className="font-display text-2xl font-extrabold uppercase leading-none text-[var(--chalk)]"
+            className="shrink-0 font-display text-xl font-extrabold uppercase leading-none text-[var(--chalk)] sm:text-2xl"
           >
             Krikbuzz <span className="text-[var(--mint)]">Live</span>
           </a>
-          <nav aria-label="Main navigation" className="hidden sm:flex items-center gap-4 text-sm">
+          <nav aria-label="Main navigation" className="flex items-center gap-2 text-sm sm:gap-4">
             <a
               href="/matches"
               onClick={(e) => link(e, '/matches')}
-              className={`min-h-11 inline-flex items-center px-1 font-medium ${
+              className={`min-h-11 inline-flex items-center whitespace-nowrap rounded-[3px] px-2 font-semibold transition-colors ${
                 currentPath.startsWith('/matches') || currentPath.startsWith('/m/')
                   ? 'text-[var(--mint)]'
-                  : 'text-[var(--mist)] hover:text-[var(--chalk)]'
+                  : 'text-[var(--chalk)] hover:text-[var(--mint)]'
               }`}
             >
               Matches

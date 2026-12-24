@@ -39,12 +39,26 @@ const SinceQuerySchema = z.object({
 function buildSummary(match: StoredMatch, state: ReturnType<typeof foldBalls>): MatchSummary {
   const activeInn =
     state.currentInnings === 2 && state.innings2 ? state.innings2 : state.innings1;
+  const maxBalls = (match.config.maxOvers ?? 20) * 6;
+  const inn2 = state.innings2;
+  const inn2Started = Boolean(
+    inn2 && (inn2.legalBalls > 0 || inn2.runs > 0 || inn2.wickets > 0 || inn2.completed),
+  );
+  const inInningsBreak = state.innings1.completed && !state.completed && !inn2Started;
+  const runsNeeded =
+    inn2 && inn2.target !== null && !state.completed
+      ? Math.max(0, inn2.target - inn2.runs)
+      : null;
+  const ballsRemaining =
+    inn2 && inn2.target !== null && !state.completed
+      ? Math.max(0, maxBalls - inn2.legalBalls)
+      : null;
 
   return {
     id: match.id,
     title: match.title,
     teams: match.teams,
-    status: match.status,
+    status: state.completed ? 'completed' : match.status,
     cycle: state.cycle,
     latestSeq: Math.max(match.nextSeq - 1, state.latestSeq),
     innings: activeInn.innings,
@@ -53,6 +67,14 @@ function buildSummary(match: StoredMatch, state: ReturnType<typeof foldBalls>): 
     overs: activeInn.overs,
     runRate: activeInn.runRate,
     target: activeInn.target,
+    innings1Score: `${state.innings1.runs}/${state.innings1.wickets}`,
+    innings1Overs: state.innings1.overs,
+    innings2Score: inn2 ? `${inn2.runs}/${inn2.wickets}` : null,
+    innings2Overs: inn2 ? inn2.overs : null,
+    runsNeeded,
+    ballsRemaining,
+    inInningsBreak,
+    resultText: state.resultText,
   };
 }
 

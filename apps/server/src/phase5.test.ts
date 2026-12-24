@@ -266,9 +266,9 @@ test('Ask the match handles all 13 intents strictly from recorded data and refus
     assert.equal(bowlerAns.intent, 'bowler_stats');
     assert.ok(bowlerAns.answer.includes(bowlerName));
 
-    // Refuses off-topic / future prediction / unknown player
+    // Refuses genuinely external off-topic / unknown player, while win-outlook is handled from match data
     assert.equal(askLocal('What is the weather forecast?').intent, 'unsupported');
-    assert.equal(askLocal('Who will win this match?').intent, 'unsupported');
+    assert.notEqual(askLocal('Who will win this match?').intent, 'unsupported');
     assert.match(askLocal('How many runs did Bradman score?').answer, /don't have batting stats/i);
 
     // HTTP endpoint auth + schema validation
@@ -370,9 +370,85 @@ test('askTheMatch answers known intents and off-topic refusals without waiting o
     assert.equal(batRes.intent, 'partnership');
     assert.equal(llmCalls, 0);
 
-    // Ambiguous phrasing falls through to LLM router
+    // Ambiguous phrasing falls through to LLM router when generateText returns null
     await askTheMatch('Give me a quick pulse check', state, cycleBalls, spyAi);
     assert.equal(llmCalls, 1);
+
+    // Greetings and thanks respond naturally without hitting the LLM or refusing
+    const beforeGreet = llmCalls;
+    const hiRes = await askTheMatch('hi', state, cycleBalls, spyAi);
+    assert.notEqual(hiRes.intent, 'unsupported');
+    assert.match(hiRes.answer, /hey/i);
+    assert.equal(hiRes.label, 'Match analyst');
+    assert.equal(llmCalls, beforeGreet);
+
+    const thanksRes = await askTheMatch('thanks!', state, cycleBalls, spyAi);
+    assert.notEqual(thanksRes.intent, 'unsupported');
+    assert.match(thanksRes.answer, /anytime/i);
+    assert.equal(llmCalls, beforeGreet);
+
+    const helpRes = await askTheMatch('what can you do?', state, cycleBalls, spyAi);
+    assert.notEqual(helpRes.intent, 'unsupported');
+    assert.match(helpRes.answer, /win chances/i);
+
+    // Win chances & predictions return grounded, realistic answers (never unsupported)
+    const predRes = await askTheMatch("What's your prediction?", state, cycleBalls, spyAi);
+    assert.notEqual(predRes.intent, 'unsupported');
+    assert.ok(predRes.label === 'Projected score' || predRes.label === 'Win outlook');
+    assert.equal(llmCalls, beforeGreet);
+
+    // Polite non-irritating weather reply stays intent='unsupported'
+    assert.doesNotMatch(weatherRes.answer, /only answer questions from/i);
+    assert.match(weatherRes.answer, /weather/i);
+    assert.equal(weatherRes.label, 'Match desk');
+  } finally {
+    await srv.cleanup();
+  }
+});
+
+test('askTheMatch computes realistic chase win chances in innings 2 and uses LLM generateText for open-ended questions', async () => {
+  const srv = await startPhase5Server();
+  try {
+    // Jump cleanly into a real competitive innings 2 chase and advance 8 balls
+    await srv.sim.jumpToInnings2();
+    for (let i = 0; i < 8; i++) {
+      await srv.sim.step(false);
+    }
+
+    const match = await srv.store.getMatch('demo');
+    assert.ok(match);
+    const cycleBalls = await srv.store.getCycleBalls('demo', match.cycle);
+    const state = foldBalls(match.config, cycleBalls, match.cycle);
+    assert.equal(state.currentInnings, 2);
+
+    const winRes = await askTheMatch('What are the chances of winning?', state, cycleBalls);
+    assert.equal(winRes.intent, 'required_rate');
+    assert.equal(winRes.label, 'Win outlook');
+    assert.match(winRes.answer, /\d+%/);
+    assert.match(winRes.answer, /RRR/i);
+
+    // When no AI provider is available, open-ended question still gets a warm momentum summary instead of a refusal
+    const fallbackRes = await askTheMatch('How is the middle phase looking?', state, cycleBalls);
+    assert.notEqual(fallbackRes.intent, 'unsupported');
+    assert.equal(fallbackRes.label, 'Momentum');
+    assert.doesNotMatch(fallbackRes.answer, /only answer questions from/i);
+
+    // When generateText succeeds, open-ended question uses grounded natural analyst response
+    let textCalls = 0;
+    const analystAi: AiTextClient = {
+      hasProvider: () => true,
+      async generateText() {
+        textCalls += 1;
+        return 'Chase is ticking along nicely — keep rotating strike and this stays right in reach.';
+      },
+      async generateJson() {
+        return null;
+      },
+    };
+    const llmRes = await askTheMatch('Should they push harder right now?', state, cycleBalls, analystAi);
+    assert.equal(textCalls, 1);
+    assert.equal(llmRes.label, 'Match analyst');
+    assert.match(llmRes.answer, /Chase is ticking along/i);
   } finally {
     await srv.cleanup();
   }

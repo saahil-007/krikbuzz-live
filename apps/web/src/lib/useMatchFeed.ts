@@ -287,18 +287,40 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
           nextState.currentInnings === 2 && nextState.innings2
             ? nextState.innings2
             : nextState.innings1;
+        const maxBalls = (configRef.current?.maxOvers ?? 20) * 6;
+        const inn2 = nextState.innings2;
+        const inn2Started = Boolean(
+          inn2 && (inn2.legalBalls > 0 || inn2.runs > 0 || inn2.wickets > 0 || inn2.completed),
+        );
+        const inInningsBreak =
+          nextState.innings1.completed && !nextState.completed && !inn2Started;
         setSummary((prev) =>
           prev
             ? {
                 ...prev,
                 cycle: nextState.cycle,
                 latestSeq: ball.seq,
+                status: nextState.completed ? 'completed' : prev.status,
                 innings: activeInn.innings,
                 runs: activeInn.runs,
                 wickets: activeInn.wickets,
                 overs: activeInn.overs,
                 runRate: activeInn.runRate,
                 target: activeInn.target,
+                innings1Score: `${nextState.innings1.runs}/${nextState.innings1.wickets}`,
+                innings1Overs: nextState.innings1.overs,
+                innings2Score: inn2 ? `${inn2.runs}/${inn2.wickets}` : null,
+                innings2Overs: inn2 ? inn2.overs : null,
+                runsNeeded:
+                  inn2 && inn2.target !== null && !nextState.completed
+                    ? Math.max(0, inn2.target - inn2.runs)
+                    : null,
+                ballsRemaining:
+                  inn2 && inn2.target !== null && !nextState.completed
+                    ? Math.max(0, maxBalls - inn2.legalBalls)
+                    : null,
+                inInningsBreak,
+                resultText: nextState.resultText,
               }
             : prev,
         );
@@ -306,7 +328,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
 
       setBalls((prev) => {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
-        return [...prev.slice(-119), ball];
+        return [...prev.slice(-259), ball];
       });
 
       setCommentaryMap((prev) => {
@@ -581,7 +603,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
 
         setSummary(snap.match);
         setMatchState(folded);
-        setBalls(cycleBalls.slice(-120));
+        setBalls(cycleBalls.slice(-260));
         setLastUpdatedAt(cycleBalls.at(-1)?.ts ?? new Date().toISOString());
         writeCachedScorecard(matchId, snap, cycleBalls);
 

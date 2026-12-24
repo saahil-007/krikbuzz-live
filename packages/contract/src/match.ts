@@ -74,6 +74,14 @@ export const MatchSummarySchema = z.object({
   overs: z.string().regex(/^\d+\.[0-5]$|^20\.0$/),
   runRate: z.string(),
   target: z.number().int().positive().nullable(),
+  innings1Score: z.string().nullable().optional(),
+  innings1Overs: z.string().nullable().optional(),
+  innings2Score: z.string().nullable().optional(),
+  innings2Overs: z.string().nullable().optional(),
+  runsNeeded: z.number().int().nonnegative().nullable().optional(),
+  ballsRemaining: z.number().int().nonnegative().nullable().optional(),
+  inInningsBreak: z.boolean().optional(),
+  resultText: z.string().nullable().optional(),
 });
 export type MatchSummary = z.infer<typeof MatchSummarySchema>;
 

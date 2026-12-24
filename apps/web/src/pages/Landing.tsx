@@ -138,20 +138,34 @@ export function Landing({ user, token = null, onNavigate, onLogout }: LandingPro
       >
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="font-display text-[28px] font-extrabold uppercase leading-none text-[var(--chalk)]">
-            Live now · Demo match
+            Live now
           </h2>
-          <a
-            href="/m/demo"
-            onClick={(e) => {
-              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                e.preventDefault();
-                onNavigate('/m/demo');
-              }
-            }}
-            className="inline-flex min-h-11 items-center text-sm font-bold text-[var(--mint)] hover:underline"
-          >
-            Open full match centre →
-          </a>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <a
+              href="/matches"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  onNavigate('/matches');
+                }
+              }}
+              className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--chalk)] hover:text-[var(--mint)]"
+            >
+              All matches
+            </a>
+            <a
+              href="/m/demo"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  onNavigate('/m/demo');
+                }
+              }}
+              className="inline-flex min-h-11 items-center text-sm font-bold text-[var(--mint)] hover:underline"
+            >
+              Open match centre →
+            </a>
+          </div>
         </div>
 
         {feed.loading ? (

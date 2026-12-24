@@ -34,5 +34,6 @@ export const AskResponseSchema = z.object({
   answer: z.string().min(1),
   intent: AskIntentSchema.optional(),
   asOfOvers: z.string().optional(),
+  label: z.string().min(1).max(40).optional(),
 });
 export type AskResponse = z.infer<typeof AskResponseSchema>;

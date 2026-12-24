@@ -22,6 +22,7 @@ interface AskTurn {
   question: string;
   answer: string;
   intent?: AskIntent;
+  label?: string;
   asOfOvers?: string;
 }
 
@@ -60,13 +61,14 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 }
 
 const SUGGESTED = [
+  'Win chances?',
+  'Momentum?',
   'Who is top scoring?',
   'Most wickets?',
   'Last wicket?',
-  'Boundaries?',
   'Current partnership?',
   'Run rate?',
-  'Extras?',
+  'Boundaries?',
 ];
 
 const INTENT_LABELS: Record<AskIntent, string> = {
@@ -82,7 +84,7 @@ const INTENT_LABELS: Record<AskIntent, string> = {
   boundaries: 'Boundaries',
   extras: 'Extras',
   partnership: 'Partnership',
-  unsupported: 'Out of scope',
+  unsupported: 'Match desk',
 };
 
 export function AskSheet({
@@ -166,6 +168,7 @@ export function AskSheet({
           question: trimmed,
           answer: parsed.answer,
           intent: parsed.intent,
+          label: parsed.label,
           asOfOvers: parsed.asOfOvers ?? overs,
         },
       ]);
@@ -247,7 +250,7 @@ export function AskSheet({
               Ask the match
             </h2>
             <p className="mt-1 text-xs text-[var(--mist)]">
-              Instant answers grounded strictly in recorded balls
+              Live match analyst grounded in recorded ball-by-ball data
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -297,7 +300,7 @@ export function AskSheet({
         >
           {messages.length === 0 && !loading && !error && (
             <p className="rounded-[3px] border border-dashed border-[var(--line)] bg-[var(--night)]/40 p-4 text-sm text-[var(--mist)]">
-              Ask about the score, batters, bowlers, run rate, partnerships, extras, or any over.
+              Say hi or ask about win chances, momentum, player stats, run rate, partnerships, or any over.
             </p>
           )}
 
@@ -313,11 +316,11 @@ export function AskSheet({
                   <span
                     className={
                       m.intent === 'unsupported'
-                        ? 'font-bold text-[var(--leather)]'
+                        ? 'font-bold text-[var(--mist)]'
                         : 'font-bold text-[var(--mint)]'
                     }
                   >
-                    {m.intent ? INTENT_LABELS[m.intent] : 'Match stat'}
+                    {m.label ?? (m.intent ? INTENT_LABELS[m.intent] : 'Match analyst')}
                   </span>
                   {m.asOfOvers && <span className="tabular-nums">As of {m.asOfOvers} ov</span>}
                 </div>
@@ -327,7 +330,7 @@ export function AskSheet({
           ))}
 
           {loading && (
-            <p className="text-sm text-[var(--mist)]">Checking recorded match balls…</p>
+            <p className="text-sm text-[var(--mist)]">Thinking…</p>
           )}
 
           {error && (
@@ -361,7 +364,7 @@ export function AskSheet({
               listening
                 ? 'Listening…'
                 : user
-                  ? 'Ask about batters, bowlers, overs…'
+                  ? 'Ask about win chances, stats, momentum…'
                   : 'Sign in to ask…'
             }
             disabled={loading}

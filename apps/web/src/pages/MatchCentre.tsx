@@ -40,6 +40,7 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
   const [askOpen, setAskOpen] = useState(false);
   const [stickyVisible, setStickyVisible] = useState(false);
   const [adminStatus, setAdminStatus] = useState<AdminSimulatorStatus | null>(null);
+  const [feedInnings, setFeedInnings] = useState<'all' | 1 | 2>('all');
   const [predictBusy, setPredictBusy] = useState(false);
   const [predictError, setPredictError] = useState<string | null>(null);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
@@ -72,6 +73,7 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
   useEffect(() => {
     setActiveTab(isArchiveRoute ? 'scorecard' : 'feed');
     setDesktopView(isArchiveRoute ? 'scorecard' : 'feed');
+    setFeedInnings('all');
   }, [matchId, isArchiveRoute]);
 
   const isLiveAdmin = user?.role === 'admin' && matchId === 'demo' && Boolean(token);
@@ -141,20 +143,74 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
     setPredictError(null);
   }, [predictTarget.cycle, predictTarget.innings, predictTarget.over]);
 
-  const reversedBalls = [...feed.balls].reverse();
+  const hasInnings2Balls = Boolean(
+    feed.matchState?.innings2 &&
+      (feed.matchState.innings2.legalBalls > 0 ||
+        feed.matchState.innings2.runs > 0 ||
+        feed.matchState.innings2.wickets > 0),
+  );
+  const inInningsBreak = Boolean(
+    feed.matchState?.innings1.completed && !feed.matchState.completed && !hasInnings2Balls,
+  );
+  const filteredBalls =
+    feedInnings === 'all' ? feed.balls : feed.balls.filter((b) => b.innings === feedInnings);
+  const reversedBalls = [...filteredBalls].reverse();
 
   const renderFeedPanel = () => (
     <div className="space-y-4 text-left">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-display text-[28px] font-extrabold uppercase leading-none text-[var(--chalk)]">
           Ball-by-ball feed
         </h2>
-        <span className="text-xs text-[var(--mist)]">
-          {feed.isArchive
-            ? `${feed.balls.length} deliveries recorded`
-            : `${feed.viewers} ${feed.viewers === 1 ? 'viewer' : 'viewers'} live`}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {hasInnings2Balls && feed.matchState?.innings2 && (
+            <div role="tablist" aria-label="Filter feed by innings" className="flex gap-1">
+              {(['all', 1, 2] as const).map((opt) => {
+                const active = feedInnings === opt;
+                const label =
+                  opt === 'all'
+                    ? 'All'
+                    : opt === 1
+                      ? `Inn 1 · ${feed.matchState!.innings1.battingTeam.shortName}`
+                      : `Inn 2 · ${feed.matchState!.innings2!.battingTeam.shortName}`;
+                return (
+                  <button
+                    key={String(opt)}
+                    role="tab"
+                    type="button"
+                    aria-selected={active}
+                    onClick={() => setFeedInnings(opt)}
+                    className={`min-h-8 rounded-[3px] border px-2 text-[11px] font-bold uppercase transition-colors ${
+                      active
+                        ? 'border-[var(--mint)] bg-[var(--mint)] text-[var(--on-light)]'
+                        : 'border-[var(--line)] bg-[var(--turf)] text-[var(--mist)] hover:text-[var(--chalk)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <span className="text-xs text-[var(--mist)]">
+            {feed.isArchive
+              ? `${reversedBalls.length} deliveries`
+              : `${feed.viewers} ${feed.viewers === 1 ? 'viewer' : 'viewers'} live`}
+          </span>
+        </div>
       </div>
+
+      {inInningsBreak && feed.matchState?.innings2 && (
+        <div
+          role="status"
+          className="rounded-[3px] border border-[var(--mint)]/60 bg-[var(--turf)] px-4 py-3 text-sm text-[var(--chalk)]"
+        >
+          <strong className="uppercase tracking-wide text-[var(--mint)]">Innings break</strong> ·{' '}
+          {feed.matchState.innings1.battingTeam.name} posted {feed.matchState.innings1.runs}/
+          {feed.matchState.innings1.wickets} ({feed.matchState.innings1.overs} ov). Target{' '}
+          {feed.matchState.innings1.runs + 1} for {feed.matchState.innings2.battingTeam.name}.
+        </div>
+      )}
 
       <ReadTheMarksKey />
 
@@ -367,27 +423,33 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
           </div>
         ) : (
           <>
-            {feed.isArchive && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--line)] bg-[var(--turf)] px-4 py-2.5 text-xs text-[var(--mist)]">
-                <a
-                  href="/matches"
-                  onClick={(e) => {
-                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                      e.preventDefault();
-                      onNavigate('/matches');
-                    }
-                  }}
-                  className="font-bold uppercase tracking-wide text-[var(--mint)] hover:underline"
-                >
-                  ← All matches
-                </a>
-                <span>
-                  {[feed.archiveMeta?.date, feed.archiveMeta?.venue, feed.archiveMeta?.attribution]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-              </div>
-            )}
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--line)] bg-[var(--turf)] px-4 py-2.5 text-xs text-[var(--mist)]">
+              <a
+                href="/matches"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    onNavigate('/matches');
+                  }
+                }}
+                className="inline-flex min-h-8 items-center font-bold uppercase tracking-wide text-[var(--mint)] hover:underline"
+              >
+                ← All matches
+              </a>
+              <span>
+                {feed.isArchive
+                  ? [feed.archiveMeta?.date, feed.archiveMeta?.venue, feed.archiveMeta?.attribution]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : feed.matchState.completed
+                    ? 'Final result'
+                    : inInningsBreak
+                      ? 'Innings break'
+                      : feed.matchState.currentInnings === 2
+                        ? `Innings 2 · ${feed.matchState.innings2?.battingTeam.name ?? ''} chasing ${feed.matchState.innings2?.target ?? ''}`
+                        : `Innings 1 · ${feed.matchState.innings1.battingTeam.name} batting`}
+              </span>
+            </div>
 
             <div className="grid grid-cols-1 gap-6 min-[900px]:grid-cols-12">
               {/* Left column (Scorebox + Admin controls + Feed/Scorecard) */}

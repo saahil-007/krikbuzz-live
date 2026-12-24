@@ -266,6 +266,14 @@ export function buildReplayArchivePayload(replay: ReplayMatch) {
     overs: activeInn.overs,
     runRate: activeInn.runRate,
     target: activeInn.target,
+    innings1Score: `${state.innings1.runs}/${state.innings1.wickets}`,
+    innings1Overs: state.innings1.overs,
+    innings2Score: state.innings2 ? `${state.innings2.runs}/${state.innings2.wickets}` : null,
+    innings2Overs: state.innings2 ? state.innings2.overs : null,
+    runsNeeded: null,
+    ballsRemaining: null,
+    inInningsBreak: false,
+    resultText: state.resultText,
   };
   return {
     match,
