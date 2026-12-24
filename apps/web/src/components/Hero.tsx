@@ -89,8 +89,26 @@ interface Spot {
 }
 
 // Natural horizontal facing direction for each SVG (/peeps/peep-01.svg..peep-12.svg):
-// +1 = naturally faces right, -1 = naturally faces left
-const PEEP_FACING: readonly (1 | -1)[] = [1, 1, -1, 1, -1, 1, 1, 1, -1, -1, -1, -1];
+// +1 = naturally faces right, -1 = naturally faces left (only peep-03 faces left)
+const PEEP_FACING: readonly (1 | -1)[] = [1, 1, -1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+
+export function computeTierCounts(width: number): [number, number, number, number] {
+  const safeW = Math.max(320, width);
+  // Scale crowd density smoothly across mobile (~390px), tablet (~768-1024px), and wide PC (~1440-1920px+)
+  const frontCount = Math.max(6, Math.min(17, Math.round(safeW / 110)));
+  return [
+    Math.max(5, frontCount - 1),
+    frontCount + 1,
+    frontCount + 1,
+    frontCount,
+  ];
+}
+
+function getActiveSpotLimit(width: number): number {
+  if (width < 700) return 1;
+  if (width < 1050) return 2;
+  return 3;
+}
 
 const HERO_CSS = `
 .kbz, .kbz * { box-sizing: border-box; }
@@ -399,29 +417,7 @@ export function CricketCrowdHero({
     };
 
     const P: Person[] = [];
-
-    const size = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      W = stage.clientWidth;
-      H = stage.clientHeight;
-      BH = Math.max(200, H);
-      scale = Math.max(0.6, Math.min(1.04, BH / 350));
-      crowd.style.height = `${BH}px`;
-      fx.width = W * dpr;
-      fx.height = H * dpr;
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      for (let i = 0; i < P.length; i++) {
-        const p = P[i];
-        const d = dims(p.depth);
-        p.w = d.w;
-        p.h = d.h;
-        p.el.style.width = `${p.w}px`;
-        p.el.style.height = `${p.h}px`;
-      }
-    };
-    size();
-    const ro = new ResizeObserver(size);
-    ro.observe(stage);
+    let currentTierCounts: [number, number, number, number] = [0, 0, 0, 0];
 
     const fade = (p: Person) => `brightness(${(0.46 + 0.52 * p.depth).toFixed(2)})`;
 
@@ -458,54 +454,11 @@ export function CricketCrowdHero({
       p.px = (p.x / 100) * W;
       p.el.style.cssText = `top:${p.t}%;width:${p.w}px;height:${p.h}px;z-index:${Math.round(p.t * 2)}`;
       p.img.style.filter = fade(p);
-      applyFacing(p, (slot * 5 + bandIdx * 3 + ((rnd() * 3) | 0)) % PEEPS.length);
+      // 5 and 12 are coprime so adjacent characters in a tier are always distinct
+      applyFacing(p, (slot * 5 + bandIdx * 3) % PEEPS.length);
     }
 
-    crowd.innerHTML = '';
-    const backLayer = document.createElement('div');
-    backLayer.className = 'tier-back';
-    crowd.appendChild(backLayer);
-
-    const tierCounts = W < 700 ? [6, 7, 8, 8] : [11, 13, 13, 12];
-    tierCounts.forEach((tierSize, bandIdx) => {
-      const parent = bandIdx === 0 ? backLayer : crowd;
-      for (let slot = 0; slot < tierSize; slot++) {
-        const el = document.createElement('div');
-        el.className = 'pw';
-        const pe = document.createElement('div');
-        pe.className = 'pe';
-        const img = document.createElement('img');
-        img.alt = '';
-        img.draggable = false;
-        img.decoding = 'async';
-        pe.appendChild(img);
-        el.appendChild(pe);
-        parent.appendChild(el);
-        const p: Person = {
-          el,
-          pe,
-          img,
-          t: 95,
-          depth: 0.65,
-          w: 170,
-          h: 230,
-          dir: 1,
-          speed: 2.4,
-          x: 50,
-          busy: false,
-          ph: 0,
-          bob: 0,
-          jump: 0,
-          px: W / 2,
-          peepIdx: 0,
-        };
-        assignTier(p, bandIdx, slot, tierSize);
-        P.push(p);
-      }
-    });
-
-    const maxSpots = W < 700 ? 1 : 3;
-    const S: Spot[] = Array.from({ length: maxSpots }, () => {
+    const S: Spot[] = Array.from({ length: 3 }, () => {
       const tip = document.createElement('div');
       tip.className = 'tip';
       const cen = document.createElement('div');
@@ -517,6 +470,95 @@ export function CricketCrowdHero({
       stage.appendChild(tip);
       return { tip, box, p: null, d: null, t0: 0, st: 0 };
     });
+
+    function clearSpot(s: Spot) {
+      if (s.p) {
+        s.p.busy = false;
+        s.p.jump = 0;
+        s.p.el.style.zIndex = String(Math.round(s.p.t * 2));
+        s.p.img.style.filter = fade(s.p);
+        s.p = null;
+      }
+      s.d = null;
+      s.box.style.opacity = '0';
+      s.box.style.visibility = 'hidden';
+      s.box.style.transform = 'scale(0)';
+    }
+
+    function buildCrowd(counts: [number, number, number, number]) {
+      S.forEach(clearSpot);
+      P.length = 0;
+      crowd.innerHTML = '';
+      const backLayer = document.createElement('div');
+      backLayer.className = 'tier-back';
+      crowd.appendChild(backLayer);
+
+      counts.forEach((tierSize, bandIdx) => {
+        const parent = bandIdx === 0 ? backLayer : crowd;
+        for (let slot = 0; slot < tierSize; slot++) {
+          const el = document.createElement('div');
+          el.className = 'pw';
+          const pe = document.createElement('div');
+          pe.className = 'pe';
+          const img = document.createElement('img');
+          img.alt = '';
+          img.draggable = false;
+          img.decoding = 'async';
+          pe.appendChild(img);
+          el.appendChild(pe);
+          parent.appendChild(el);
+          const p: Person = {
+            el,
+            pe,
+            img,
+            t: 95,
+            depth: 0.65,
+            w: 170,
+            h: 230,
+            dir: 1,
+            speed: 2.4,
+            x: 50,
+            busy: false,
+            ph: 0,
+            bob: 0,
+            jump: 0,
+            px: W / 2,
+            peepIdx: 0,
+          };
+          assignTier(p, bandIdx, slot, tierSize);
+          P.push(p);
+        }
+      });
+      currentTierCounts = counts;
+    }
+
+    const size = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = stage.clientWidth;
+      H = stage.clientHeight;
+      BH = Math.max(200, H);
+      scale = Math.max(0.6, Math.min(1.04, BH / 350));
+      crowd.style.height = `${BH}px`;
+      fx.width = W * dpr;
+      fx.height = H * dpr;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const nextCounts = computeTierCounts(W);
+      if (nextCounts.some((c, i) => c !== currentTierCounts[i])) {
+        buildCrowd(nextCounts);
+      } else {
+        for (let i = 0; i < P.length; i++) {
+          const p = P[i];
+          const d = dims(p.depth);
+          p.w = d.w;
+          p.h = d.h;
+          p.el.style.width = `${p.w}px`;
+          p.el.style.height = `${p.h}px`;
+        }
+      }
+    };
+    size();
+    const ro = new ResizeObserver(size);
+    ro.observe(stage);
 
     const span = (cls: string, text: string) => {
       const e = document.createElement('span');
@@ -576,7 +618,7 @@ export function CricketCrowdHero({
     let side = 1;
     function start(now: number) {
       nextAt = now + 0.3;
-      const activeLimit = W < 700 ? 1 : S.length;
+      const activeLimit = getActiveSpotLimit(W);
       if (S.filter((x) => x.p).length >= activeLimit) return;
       const s = S.find((spot) => !spot.p);
       if (!s) return;
@@ -687,17 +729,11 @@ export function CricketCrowdHero({
       if (now >= nextAt) start(now);
       g.clearRect(0, 0, W, H);
 
+      const activeLimit = getActiveSpotLimit(W);
       for (const s of S) {
         if (!s.p || !s.d) continue;
-        if (W < 700 && S.indexOf(s) > 0) {
-          s.p.busy = false;
-          s.p.jump = 0;
-          s.p.el.style.zIndex = String(Math.round(s.p.t * 2));
-          s.p.img.style.filter = fade(s.p);
-          s.p = null;
-          s.box.style.opacity = '0';
-          s.box.style.visibility = 'hidden';
-          s.box.style.transform = 'scale(0)';
+        if (S.indexOf(s) >= activeLimit) {
+          clearSpot(s);
           continue;
         }
         const a = now - s.t0;

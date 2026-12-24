@@ -4,8 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 
-const repoRoot = path.resolve(__dirname, '../..');
-const webRoot = __dirname;
+const repoRoot = path.resolve(import.meta.dirname, '../..');
+const webRoot = import.meta.dirname;
 
 export default defineConfig(() => {
   return {

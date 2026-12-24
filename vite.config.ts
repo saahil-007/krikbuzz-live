@@ -4,15 +4,16 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-const webRoot = path.resolve(__dirname, 'apps/web');
+const rootDir = import.meta.dirname;
+const webRoot = path.resolve(rootDir, 'apps/web');
 
 export default defineConfig(() => {
   return {
     root: webRoot,
     publicDir: path.resolve(webRoot, 'public'),
-    envDir: __dirname,
+    envDir: rootDir,
     build: {
-      outDir: path.resolve(__dirname, 'dist'),
+      outDir: path.resolve(rootDir, 'dist'),
       emptyOutDir: true,
     },
     plugins: [
@@ -28,7 +29,7 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
+          const distDir = path.resolve(rootDir, 'dist');
           const srcAssets = path.resolve(webRoot, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
@@ -45,9 +46,9 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
-        '@krikbuzz/contract': path.resolve(__dirname, 'packages/contract/src/index.ts'),
-        '@krikbuzz/engine': path.resolve(__dirname, 'packages/engine/src/index.ts'),
+        '@': path.resolve(rootDir, '.'),
+        '@krikbuzz/contract': path.resolve(rootDir, 'packages/contract/src/index.ts'),
+        '@krikbuzz/engine': path.resolve(rootDir, 'packages/engine/src/index.ts'),
       },
     },
     server: {
@@ -57,7 +58,7 @@ export default defineConfig(() => {
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
       fs: {
-        allow: [__dirname],
+        allow: [rootDir],
       },
     },
   };

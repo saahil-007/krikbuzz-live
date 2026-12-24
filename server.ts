@@ -74,8 +74,11 @@ async function start() {
     app.use(vite.middlewares);
   }
 
-  server.listen(config.PORT, '0.0.0.0', async () => {
-    console.log(`Krikbuzz Live listening on http://localhost:${config.PORT} (${store.kind})`);
+  const listenPort =
+    config.NODE_ENV !== 'production' && config.PORT === 8080 ? 3000 : config.PORT;
+
+  server.listen(listenPort, '0.0.0.0', async () => {
+    console.log(`Krikbuzz Live listening on http://localhost:${listenPort} (${store.kind})`);
     await simulator.start();
   });
 }
