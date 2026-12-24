@@ -33,8 +33,16 @@
   - Wired `PredictSlots`, `Leaderboard`, and `StandsList` cleanly in `MatchCentre` and `Landing` with Night Match empty/locked/error/settled states.
   - Added `apps/server/src/phase4.test.ts` covering lock races, double settlement, cycle rollover, leaderboard tie-breakers/pinning, moderation, and rate limits.
 
+- **Phase 5 (AI commentary, LLM moderation, Ask the match, and G2 innings summary):**
+  - Added server-side Gemini Interactions API client (`apps/server/src/ai/client.ts`) defaulting to `gemini-helium` (`@google/genai`), with daily per-provider budget cap (`AiBudgetTracker`), timeout guards, optional Groq/OpenRouter OpenAI-compatible fallbacks, and `createLlmModerationClassifier` wired into `ChatModerator`.
+  - Added idempotent `krikbuzz.commentary` persistence (`saveCommentary` + LEFT JOIN reads on `getBallsSince`/`getCycleBalls`) across `MemoryMatchStore` and `PgMatchStore`.
+  - Built non-blocking per-ball commentary and 3-highlight innings summaries (`apps/server/src/ai/commentary.ts`) wired into `DemoSimulator` without awaiting LLMs on the live ball path; broadcasts `commentary` (`ballSeq`, no `seq`) and `innings_summary` WS events with instant template fallbacks.
+  - Built grounded 13-intent "Ask the match" router and deterministic stats engine (`apps/server/src/ai/ask.ts`) exposed via auth-protected `POST /api/matches/:id/ask`, never inventing numbers and cleanly refusing unsupported or unknown queries.
+  - Wired `AskSheet.tsx`, `useMatchFeed.ts`, and `MatchCentre.tsx` to live API/WS events, plus Escape-key close and `innings_summary` highlight cards.
+  - Added `apps/server/src/phase5.test.ts` (42/42 tests passing) and verified live end-to-end on Neon PostgreSQL and headless Chromium (`Errors: 0, Warnings: 0`).
+
 ## Next
-- **Phase 5:** Commentary bank & batching, Ask the match intent router + grounded SQL stats, and LLM provider chain (keeping zero live delay when all LLM keys are removed).
+- **Optional extras:** G1 Redis pub/sub multi-instance WS hub, Web Push notifications for wickets, offline PWA scorecard, and voice input for Ask the match.
 
 ## Open Questions / Manual Needs
 - Set `DATABASE_URL` in your backend secrets (e.g., Neon or Supabase Postgres URI) so data persists to PostgreSQL instead of the in-memory store.

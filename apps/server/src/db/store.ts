@@ -2,6 +2,7 @@ import type {
   BallEvent,
   Bucket,
   ChatMessage,
+  CommentarySource,
   LeaderboardResponse,
   MatchStatus,
   PredictionRecord,
@@ -110,6 +111,12 @@ export interface MatchStore {
   getCycleBalls(matchId: string, cycle: number): Promise<BallEvent[]>;
   hasBallInOver(matchId: string, cycle: number, innings: 1 | 2, over: number): Promise<boolean>;
   commitBall(input: CommitBallInput): Promise<BallEvent>;
+  saveCommentary(
+    matchId: string,
+    ballSeq: number,
+    text: string,
+    source: CommentarySource,
+  ): Promise<void>;
   pruneOldCycles(matchId: string, currentCycle: number, keepCycles?: number): Promise<void>;
   withMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T>;
 

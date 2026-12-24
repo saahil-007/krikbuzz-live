@@ -182,6 +182,34 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
 
       <ReadTheMarksKey />
 
+      {([2, 1] as const).map((innNum) => {
+        const sum = feed.inningsSummaries[innNum];
+        if (!sum) return null;
+        return (
+          <section
+            key={`summary-${sum.cycle}-${sum.innings}`}
+            aria-label={`Innings ${sum.innings} summary`}
+            className="rounded-[3px] border border-[var(--mint)]/60 bg-[var(--turf)] p-4"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="font-display text-[20px] font-extrabold uppercase leading-none text-[var(--mint)]">
+                Innings {sum.innings} summary
+              </h3>
+              <span className="text-[11px] uppercase tracking-wide text-[var(--mist)]">
+                {sum.source === 'ai' ? 'AI recap' : 'Match recap'}
+              </span>
+            </div>
+            <ul className="mt-2.5 list-disc space-y-1.5 pl-4 text-sm text-[var(--chalk)]">
+              {sum.highlights.map((h, i) => (
+                <li key={i} className="leading-snug">
+                  {h}
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+
       {reversedBalls.length === 0 ? (
         <p className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5 text-sm text-[var(--mist)]">
           First ball coming up.
@@ -563,10 +591,12 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
             </div>
 
             <AskSheet
+              matchId={matchId}
               open={askOpen}
               onClose={() => setAskOpen(false)}
               overs={feed.lastBallOvers}
               user={user}
+              token={token}
               onRequireLogin={requireLogin}
             />
           </>

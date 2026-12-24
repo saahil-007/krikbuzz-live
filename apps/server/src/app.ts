@@ -1,5 +1,6 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { HealthResponseSchema } from '../../../packages/contract/src/index.ts';
+import type { AiTextClient } from './ai/client.ts';
 import type { MessageBus } from './bus/index.ts';
 import type { MatchStore } from './db/index.ts';
 import type { ChatModerator, UserSlidingWindowLimiter } from './moderation/index.ts';
@@ -15,6 +16,7 @@ export interface CreateApiAppOptions {
   authRateLimitMax?: number;
   chatModerator?: ChatModerator;
   chatLimiter?: UserSlidingWindowLimiter;
+  aiClient?: AiTextClient;
   corsOrigins?: string[];
   onActivity?: () => void;
 }
@@ -69,6 +71,7 @@ export function createApiApp(opts: CreateApiAppOptions = {}): Express {
         jwtSecret: opts.jwtSecret,
         chatModerator: opts.chatModerator,
         chatLimiter: opts.chatLimiter,
+        aiClient: opts.aiClient,
         onActivity: opts.onActivity,
       }),
     );

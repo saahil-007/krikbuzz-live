@@ -10,6 +10,7 @@ import {
   type BallEvent,
   type Bucket,
   type ChatMessage,
+  type InningsSummaryWs,
   type LeaderboardResponse,
   type MatchSummary,
   type OverSettledWs,
@@ -101,6 +102,7 @@ export interface LiveFeedState {
   predictions: PredictionRecord[];
   chatMessages: ChatMessage[];
   lastSettled: OverSettledWs | null;
+  inningsSummaries: Partial<Record<1 | 2, InningsSummaryWs>>;
   connection: ConnectionState;
   missedCount: number;
   viewers: number;
@@ -124,6 +126,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
   const [predictions, setPredictions] = useState<PredictionRecord[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [lastSettled, setLastSettled] = useState<OverSettledWs | null>(null);
+  const [inningsSummaries, setInningsSummaries] = useState<Partial<Record<1 | 2, InningsSummaryWs>>>({});
   const [connection, setConnection] = useState<ConnectionState>(
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
   );
@@ -210,6 +213,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
         }
         setBalls([]);
         setLastSettled(null);
+        setInningsSummaries({});
         void refreshLeaderboardAndPredictions(tokenRef.current);
       }
 
@@ -369,6 +373,13 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
           setChatMessages((prev) =>
             prev.some((m) => m.id === nextChat.id) ? prev : [...prev.slice(-99), nextChat],
           );
+        } else if (msg.type === 'innings_summary') {
+          if (msg.cycle === cycleRef.current) {
+            setInningsSummaries((prev) => ({
+              ...prev,
+              [msg.innings]: msg,
+            }));
+          }
         }
       };
 
@@ -587,6 +598,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
     predictions,
     chatMessages,
     lastSettled,
+    inningsSummaries,
     connection,
     missedCount,
     viewers,

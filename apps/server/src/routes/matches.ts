@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
+  AskRequestSchema,
+  AskResponseSchema,
   BallsResponseSchema,
   ChatHistoryResponseSchema,
   ChatMessageSchema,
@@ -15,6 +17,8 @@ import {
   type MatchSummary,
 } from '../../../../packages/contract/src/index.ts';
 import { foldBalls } from '../../../../packages/engine/src/index.ts';
+import { askTheMatch } from '../ai/ask.ts';
+import type { AiTextClient } from '../ai/client.ts';
 import { optionalAuth, requireAuth, requireRole } from '../auth/middleware.ts';
 import type { MessageBus } from '../bus/index.ts';
 import type { MatchStore, StoredMatch } from '../db/index.ts';
@@ -52,11 +56,12 @@ export interface MatchesRouterOptions {
   jwtSecret?: string;
   chatModerator?: ChatModerator;
   chatLimiter?: UserSlidingWindowLimiter;
+  aiClient?: AiTextClient;
   onActivity?: () => void;
 }
 
 export function createMatchesRouter(opts: MatchesRouterOptions): Router {
-  const { store, simulator, bus, jwtSecret, onActivity } = opts;
+  const { store, simulator, bus, jwtSecret, aiClient, onActivity } = opts;
   const moderator = opts.chatModerator ?? new ChatModerator();
   const chatLimiter = opts.chatLimiter ?? new UserSlidingWindowLimiter(5, 10_000);
   const router = Router();
@@ -316,6 +321,31 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
         await bus?.publish(matchId, wsMsg);
 
         res.status(201).json(ChatMessageSchema.parse(saved));
+      },
+    );
+
+    router.post(
+      '/matches/:id/ask',
+      requireAuth(jwtSecret),
+      async (req: Request, res: Response) => {
+        onActivity?.();
+        const matchId = String(req.params.id);
+        const match = await store.getMatch(matchId);
+        if (!match) {
+          res.status(404).json({ error: 'Match not found' });
+          return;
+        }
+
+        const parsed = AskRequestSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Question must be between 1 and 280 characters.' });
+          return;
+        }
+
+        const cycleBalls = await store.getCycleBalls(matchId, match.cycle);
+        const state = foldBalls(match.config, cycleBalls, match.cycle);
+        const answer = await askTheMatch(parsed.data.question, state, cycleBalls, aiClient);
+        res.status(200).json(AskResponseSchema.parse(answer));
       },
     );
 

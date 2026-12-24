@@ -6,6 +6,7 @@ import type {
   BallEvent,
   Bucket,
   ChatMessage,
+  CommentarySource,
   LeaderboardResponse,
   LeaderboardRow,
   MatchStatus,
@@ -28,7 +29,10 @@ import type {
 
 const SIMULATOR_LOCK_KEY = 74202601;
 
-function toBallEvent(row: typeof schema.balls.$inferSelect): BallEvent {
+function toBallEvent(
+  row: typeof schema.balls.$inferSelect,
+  commentaryText: string | null = null,
+): BallEvent {
   return {
     type: 'ball',
     seq: row.seq,
@@ -45,7 +49,7 @@ function toBallEvent(row: typeof schema.balls.$inferSelect): BallEvent {
     extraType: row.extraType ?? null,
     extraRuns: row.extraRuns,
     wicket: row.wicket ?? null,
-    commentary: null,
+    commentary: commentaryText ? commentaryText.slice(0, 140) : null,
     ts: row.ts.toISOString(),
   };
 }
@@ -337,20 +341,40 @@ export class PgMatchStore implements MatchStore {
 
   async getBallsSince(matchId: string, sinceSeq: number): Promise<BallEvent[]> {
     const rows = await this.db
-      .select()
+      .select({
+        ball: schema.balls,
+        commentaryText: schema.commentary.text,
+      })
       .from(schema.balls)
+      .leftJoin(
+        schema.commentary,
+        and(
+          eq(schema.commentary.matchId, schema.balls.matchId),
+          eq(schema.commentary.ballSeq, schema.balls.seq),
+        ),
+      )
       .where(and(eq(schema.balls.matchId, matchId), gt(schema.balls.seq, sinceSeq)))
       .orderBy(asc(schema.balls.seq));
-    return rows.map(toBallEvent);
+    return rows.map((r) => toBallEvent(r.ball, r.commentaryText));
   }
 
   async getCycleBalls(matchId: string, cycle: number): Promise<BallEvent[]> {
     const rows = await this.db
-      .select()
+      .select({
+        ball: schema.balls,
+        commentaryText: schema.commentary.text,
+      })
       .from(schema.balls)
+      .leftJoin(
+        schema.commentary,
+        and(
+          eq(schema.commentary.matchId, schema.balls.matchId),
+          eq(schema.commentary.ballSeq, schema.balls.seq),
+        ),
+      )
       .where(and(eq(schema.balls.matchId, matchId), eq(schema.balls.cycle, cycle)))
       .orderBy(asc(schema.balls.seq));
-    return rows.map(toBallEvent);
+    return rows.map((r) => toBallEvent(r.ball, r.commentaryText));
   }
 
   async hasBallInOver(matchId: string, cycle: number, innings: 1 | 2, over: number): Promise<boolean> {
@@ -458,9 +482,35 @@ export class PgMatchStore implements MatchStore {
     });
   }
 
+  async saveCommentary(
+    matchId: string,
+    ballSeq: number,
+    text: string,
+    source: CommentarySource,
+  ): Promise<void> {
+    const clipped = text.trim().slice(0, 140);
+    if (!clipped) return;
+    await this.pool.query(
+      `INSERT INTO krikbuzz.commentary (match_id, ball_seq, text, source)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (match_id, ball_seq)
+       DO UPDATE SET text = EXCLUDED.text, source = EXCLUDED.source`,
+      [matchId, ballSeq, clipped, source],
+    );
+  }
+
   async pruneOldCycles(matchId: string, currentCycle: number, keepCycles = 10): Promise<void> {
     const cutoff = currentCycle - keepCycles;
     if (cutoff <= 0) return;
+    await this.pool.query(
+      `DELETE FROM krikbuzz.commentary c
+       USING krikbuzz.balls b
+       WHERE c.match_id = b.match_id
+         AND c.ball_seq = b.seq
+         AND b.match_id = $1
+         AND b.cycle <= $2`,
+      [matchId, cutoff],
+    );
     await this.db
       .delete(schema.balls)
       .where(and(eq(schema.balls.matchId, matchId), lte(schema.balls.cycle, cutoff)));

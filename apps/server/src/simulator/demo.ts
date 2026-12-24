@@ -1,4 +1,6 @@
 import {
+  CommentaryWsSchema,
+  InningsSummaryWsSchema,
   LeaderboardWsSchema,
   OverSettledWsSchema,
   type BallEvent,
@@ -15,6 +17,8 @@ import {
   type EngineMatchState,
   type InningsState,
 } from '../../../../packages/engine/src/index.ts';
+import type { AiTextClient } from '../ai/client.ts';
+import { generateBallCommentary, generateInningsSummary } from '../ai/commentary.ts';
 import type { MessageBus } from '../bus/index.ts';
 import type { CommitBallInput, MatchStore } from '../db/index.ts';
 import { getMatchConfigForCycle } from './matches.ts';
@@ -36,6 +40,7 @@ export interface DemoSimulatorOptions {
   idlePauseEnabled?: boolean;
   idleTimeoutMs?: number;
   pauseAutoResumeMs?: number;
+  aiClient?: AiTextClient;
 }
 
 export class DemoSimulator {
@@ -44,6 +49,7 @@ export class DemoSimulator {
   private readonly idlePauseEnabled: boolean;
   private readonly idleTimeoutMs: number;
   private readonly pauseAutoResumeMs: number;
+  private readonly aiClient?: AiTextClient;
 
   private readonly store: MatchStore;
   private readonly bus: MessageBus;
@@ -56,6 +62,8 @@ export class DemoSimulator {
   private lastActivityAt = Date.now();
   private stepCount = 0;
   private readonly settledOverKeys = new Set<string>();
+  private readonly summarizedInningsKeys = new Set<string>();
+  private readonly pendingBackground = new Set<Promise<void>>();
 
   constructor(
     store: MatchStore,
@@ -69,6 +77,7 @@ export class DemoSimulator {
     this.idlePauseEnabled = opts.idlePauseEnabled ?? false;
     this.idleTimeoutMs = opts.idleTimeoutMs ?? 30 * 60 * 1000;
     this.pauseAutoResumeMs = opts.pauseAutoResumeMs ?? 60 * 1000;
+    this.aiClient = opts.aiClient;
   }
 
   async init(): Promise<void> {
@@ -137,7 +146,14 @@ export class DemoSimulator {
       clearTimeout(this.pauseResumeTimer);
       this.pauseResumeTimer = null;
     }
+    await this.flushBackgroundTasks();
     await this.store.releaseSimulatorLock();
+  }
+
+  async flushBackgroundTasks(): Promise<void> {
+    while (this.pendingBackground.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingBackground));
+    }
   }
 
   async pause(autoResume = true): Promise<void> {
@@ -195,11 +211,73 @@ export class DemoSimulator {
       // PRD Rule 3: Never await an LLM on the ball path.
       await this.bus.publish(this.matchId, committed);
 
+      // Schedule non-blocking commentary generation & persistence
+      const stateSnapshot = this.state;
+      this.trackBackground(this.emitBallCommentary(committed, stateSnapshot));
+
+      // Schedule non-blocking 3-highlight innings summary when an innings ends
+      const finishedInnings =
+        committed.innings === 1 && stateSnapshot.innings1.completed
+          ? stateSnapshot.innings1
+          : committed.innings === 2 && stateSnapshot.innings2?.completed
+            ? stateSnapshot.innings2
+            : null;
+      if (finishedInnings) {
+        const sumKey = `${cycle}:${finishedInnings.innings}`;
+        if (!this.summarizedInningsKeys.has(sumKey)) {
+          this.summarizedInningsKeys.add(sumKey);
+          this.trackBackground(this.emitInningsSummary(cycle, finishedInnings));
+        }
+      }
+
       // Settle any completed over idempotently after committing and broadcasting the ball.
       await this.settleOverIfEnded(cycle, committed.innings, committed.over);
 
       return committed;
     });
+  }
+
+  private trackBackground(task: Promise<void>): void {
+    this.pendingBackground.add(task);
+    task.finally(() => {
+      this.pendingBackground.delete(task);
+    });
+  }
+
+  private async emitBallCommentary(ball: BallEvent, stateAfterBall: EngineMatchState): Promise<void> {
+    try {
+      const { text, source } = await generateBallCommentary(ball, stateAfterBall, this.aiClient);
+      await this.store.saveCommentary(this.matchId, ball.seq, text, source);
+      const msg = CommentaryWsSchema.parse({
+        type: 'commentary',
+        matchId: this.matchId,
+        ballSeq: ball.seq,
+        text,
+        source,
+        ts: new Date().toISOString(),
+      });
+      await this.bus.publish(this.matchId, msg);
+    } catch (err) {
+      console.error('[simulator] commentary error:', err);
+    }
+  }
+
+  private async emitInningsSummary(cycle: number, inn: InningsState): Promise<void> {
+    try {
+      const { highlights, source } = await generateInningsSummary(inn, this.aiClient);
+      const msg = InningsSummaryWsSchema.parse({
+        type: 'innings_summary',
+        matchId: this.matchId,
+        cycle,
+        innings: inn.innings,
+        highlights,
+        source,
+        ts: new Date().toISOString(),
+      });
+      await this.bus.publish(this.matchId, msg);
+    } catch (err) {
+      console.error('[simulator] innings summary error:', err);
+    }
   }
 
   private async settleOverIfEnded(cycle: number, innings: 1 | 2, over: number): Promise<void> {
@@ -281,6 +359,7 @@ export class DemoSimulator {
     this.state = createInitialMatchState(nextCfg, nextCycle);
     this.stepCount = 0;
     this.settledOverKeys.clear();
+    this.summarizedInningsKeys.clear();
     await this.store.pruneOldCycles(this.matchId, nextCycle, 10);
   }
 

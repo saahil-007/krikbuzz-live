@@ -32,7 +32,7 @@ const EnvSchema = z.object({
       .transform((v) => v === 'true'),
   ),
   GEMINI_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
-  GEMINI_MODEL: z.preprocess(emptyToUndefined, z.string().default('gemini-2.5-flash')),
+  GEMINI_MODEL: z.preprocess(emptyToUndefined, z.string().default('gemini-helium')),
   GROQ_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   GROQ_MODEL: z.preprocess(emptyToUndefined, z.string().default('')),
   OPENROUTER_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
   BallEvent,
   ChatMessage,
+  CommentarySource,
   LeaderboardResponse,
   LeaderboardRow,
   MatchStatus,
@@ -30,6 +31,7 @@ export class MemoryMatchStore implements MatchStore {
   private readonly userIdByEmail = new Map<string, string>();
   private readonly matches = new Map<string, StoredMatch>();
   private readonly ballsByMatch = new Map<string, BallEvent[]>();
+  private readonly commentaryByBall = new Map<string, { text: string; source: CommentarySource }>();
   private readonly predictions: StoredPredictionInternal[] = [];
   private readonly settledOverKeys = new Set<string>();
   private readonly chatByMatch = new Map<string, ChatMessage[]>();
@@ -123,12 +125,22 @@ export class MemoryMatchStore implements MatchStore {
 
   async getBallsSince(matchId: string, sinceSeq: number): Promise<BallEvent[]> {
     const list = this.ballsByMatch.get(matchId) ?? [];
-    return list.filter((b) => b.seq > sinceSeq);
+    return list
+      .filter((b) => b.seq > sinceSeq)
+      .map((b) => {
+        const comm = this.commentaryByBall.get(`${matchId}:${b.seq}`);
+        return comm ? { ...b, commentary: comm.text } : b;
+      });
   }
 
   async getCycleBalls(matchId: string, cycle: number): Promise<BallEvent[]> {
     const list = this.ballsByMatch.get(matchId) ?? [];
-    return list.filter((b) => b.cycle === cycle);
+    return list
+      .filter((b) => b.cycle === cycle)
+      .map((b) => {
+        const comm = this.commentaryByBall.get(`${matchId}:${b.seq}`);
+        return comm ? { ...b, commentary: comm.text } : b;
+      });
   }
 
   async hasBallInOver(matchId: string, cycle: number, innings: 1 | 2, over: number): Promise<boolean> {
@@ -179,10 +191,33 @@ export class MemoryMatchStore implements MatchStore {
     });
   }
 
+  async saveCommentary(
+    matchId: string,
+    ballSeq: number,
+    text: string,
+    source: CommentarySource,
+  ): Promise<void> {
+    const clipped = text.trim().slice(0, 140);
+    if (!clipped) return;
+    this.commentaryByBall.set(`${matchId}:${ballSeq}`, { text: clipped, source });
+    const list = this.ballsByMatch.get(matchId);
+    if (list) {
+      const idx = list.findIndex((b) => b.seq === ballSeq);
+      if (idx !== -1) {
+        list[idx] = { ...list[idx], commentary: clipped };
+      }
+    }
+  }
+
   async pruneOldCycles(matchId: string, currentCycle: number, keepCycles = 10): Promise<void> {
     const cutoff = currentCycle - keepCycles;
     if (cutoff <= 0) return;
     const list = this.ballsByMatch.get(matchId) ?? [];
+    for (const b of list) {
+      if (b.cycle <= cutoff) {
+        this.commentaryByBall.delete(`${matchId}:${b.seq}`);
+      }
+    }
     this.ballsByMatch.set(
       matchId,
       list.filter((b) => b.cycle > cutoff),
