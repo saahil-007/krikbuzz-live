@@ -13,7 +13,7 @@
     "build:web": "vite build --config apps/web/vite.config.ts",
     "start": "node server.ts",
     "preview": "vite preview",
-    "test": "tsx --test packages/contract/src/contract.test.ts packages/engine/src/score.test.ts packages/engine/src/predictions.test.ts apps/server/src/phase2.test.ts apps/server/src/phase3.test.ts apps/server/src/phase4.test.ts apps/server/src/phase5.test.ts apps/server/src/bonus.test.ts",
+    "test": "tsx --test packages/contract/src/contract.test.ts packages/engine/src/score.test.ts packages/engine/src/predictions.test.ts apps/server/src/phase2.test.ts apps/server/src/phase3.test.ts apps/server/src/phase4.test.ts apps/server/src/phase5.test.ts apps/server/src/bonus.test.ts apps/server/src/replay.test.ts apps/web/src/lib/milestones.test.ts",
     "clean": "rm -rf dist apps/web/dist server.js",
     "lint": "tsc --noEmit"
   },

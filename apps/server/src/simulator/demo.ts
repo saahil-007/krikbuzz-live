@@ -21,7 +21,7 @@ import type { AiTextClient } from '../ai/client.ts';
 import { generateBallCommentary, generateInningsSummary } from '../ai/commentary.ts';
 import type { MessageBus } from '../bus/index.ts';
 import type { CommitBallInput, MatchStore } from '../db/index.ts';
-import { getMatchConfigForCycle } from './matches.ts';
+import { getMatchConfigForCycle, getReplayForCycle } from './matches.ts';
 
 // Deterministic Mulberry32 PRNG keyed by cycle + ball step so every scripted run is reproducible.
 function mulberry32(seed: number): () => number {
@@ -40,6 +40,7 @@ export interface DemoSimulatorOptions {
   idlePauseEnabled?: boolean;
   idleTimeoutMs?: number;
   pauseAutoResumeMs?: number;
+  inningsBreakMs?: number;
   aiClient?: AiTextClient;
 }
 
@@ -49,6 +50,7 @@ export class DemoSimulator {
   private readonly idlePauseEnabled: boolean;
   private readonly idleTimeoutMs: number;
   private readonly pauseAutoResumeMs: number;
+  private readonly inningsBreakMs: number;
   private readonly aiClient?: AiTextClient;
 
   private readonly store: MatchStore;
@@ -61,6 +63,8 @@ export class DemoSimulator {
   private activeViewers = 0;
   private lastActivityAt = Date.now();
   private stepCount = 0;
+  private divergedFromReplay = false;
+  private inningsBreakUntil = 0;
   private readonly settledOverKeys = new Set<string>();
   private readonly summarizedInningsKeys = new Set<string>();
   private readonly pendingBackground = new Set<Promise<void>>();
@@ -77,6 +81,7 @@ export class DemoSimulator {
     this.idlePauseEnabled = opts.idlePauseEnabled ?? false;
     this.idleTimeoutMs = opts.idleTimeoutMs ?? 30 * 60 * 1000;
     this.pauseAutoResumeMs = opts.pauseAutoResumeMs ?? 60 * 1000;
+    this.inningsBreakMs = opts.inningsBreakMs ?? 12 * 1000;
     this.aiClient = opts.aiClient;
   }
 
@@ -93,11 +98,22 @@ export class DemoSimulator {
 
     const cycleCfg = getMatchConfigForCycle(match.cycle);
     const existingBalls = await this.store.getCycleBalls(this.matchId, match.cycle);
+
+    // If persisted balls belong to an older lineup (e.g., switching from synthetic to historic replay),
+    // cleanly advance to a fresh cycle so players and scorecards never mix.
+    const knownBatters = new Set([
+      ...cycleCfg.innings1.battingOrder,
+      ...cycleCfg.innings2.battingOrder,
+    ]);
+    const mismatchedLineup =
+      existingBalls.length > 0 && !knownBatters.has(existingBalls[0]!.batter);
+
     this.state = foldBalls(cycleCfg, existingBalls, match.cycle);
     this.stepCount = existingBalls.length;
+    this.divergedFromReplay = false;
+    this.inningsBreakUntil = 0;
 
-    // If the persisted cycle was already completed before restart, roll cleanly to next cycle.
-    if (this.state.completed) {
+    if (mismatchedLineup || this.state.completed) {
       await this.startNextCycle();
     }
   }
@@ -227,6 +243,9 @@ export class DemoSimulator {
         if (!this.summarizedInningsKeys.has(sumKey)) {
           this.summarizedInningsKeys.add(sumKey);
           this.trackBackground(this.emitInningsSummary(cycle, finishedInnings));
+          if (finishedInnings.innings === 1 && this.inningsBreakMs > 0) {
+            this.inningsBreakUntil = Date.now() + this.inningsBreakMs;
+          }
         }
       }
 
@@ -341,7 +360,7 @@ export class DemoSimulator {
           await this.pause(false);
         }
 
-        if (!this.paused) {
+        if (!this.paused && Date.now() >= this.inningsBreakUntil) {
           await this.step(false);
         }
       } catch (err) {
@@ -358,6 +377,8 @@ export class DemoSimulator {
     const nextCfg = getMatchConfigForCycle(nextCycle);
     this.state = createInitialMatchState(nextCfg, nextCycle);
     this.stepCount = 0;
+    this.divergedFromReplay = false;
+    this.inningsBreakUntil = 0;
     this.settledOverKeys.clear();
     this.summarizedInningsKeys.clear();
     await this.store.pruneOldCycles(this.matchId, nextCycle, 10);
@@ -380,6 +401,7 @@ export class DemoSimulator {
     const fielder = bowlerList[(over + 1) % bowlerList.length] ?? 'S. Dutt';
 
     if (forceWicket) {
+      this.divergedFromReplay = true;
       const wicketType: WicketType = inn.freeHit
         ? 'runout'
         : rng() < 0.55
@@ -406,7 +428,30 @@ export class DemoSimulator {
       };
     }
 
-    // Tight-chase pacing for match 0 in innings 2 so matches frequently reach the final overs.
+    // Authentic historic Cricsheet ball-by-ball replay when available and not diverged by admin forceWicket
+    if (!this.divergedFromReplay) {
+      const replay = getReplayForCycle(cycle);
+      const next = replay?.deliveries[this.stepCount];
+      if (next) {
+        return {
+          matchId,
+          cycle,
+          innings: next.innings,
+          over: next.over,
+          ballInOver: next.ballInOver,
+          legal: next.legal,
+          batter: next.batter,
+          nonStriker: next.nonStriker,
+          bowler: next.bowler,
+          runsBat: next.runsBat,
+          extraType: next.extraType,
+          extraRuns: next.extraRuns,
+          wicket: next.wicket,
+        };
+      }
+    }
+
+    // Tight-chase pacing fallback for synthetic/diverged cycles.
     const chaseBias =
       matchFlavor === 0 && inn.innings === 2 && inn.target !== null
         ? (inn.target - inn.runs) / Math.max(1, 120 - inn.legalBalls)

@@ -56,6 +56,12 @@
   - Switched `apps/server/src/ai/ask.ts` to local-first deterministic routing + immediate off-topic refusal (LLM router only for ambiguous queries, 2.5 s timeout), and upgraded `AskSheet.tsx` into a multi-turn Q&A thread with intent badges, Clear button, expanded chips, and auto-scroll.
   - 47/47 tests passing, build & lint clean, and desktop/mobile Playwright checks clean (`scrollWidth: 390 === innerWidth: 390`, `Errors: 0, Warnings: 0`).
 
+- **Authentic Cricsheet Historic T20 World Cup Replays:**
+  - Added `scripts/convert-cricsheet.ts` converter with strict `foldBalls()` self-validation for runs, wickets, legal balls, and final match results.
+  - Bundled 4 validated T20 World Cup classics (~180 KB total) in `apps/server/src/simulator/replays/` (CC BY 3.0 via Cricsheet): Pakistan vs India 2022 MCG (`159/8` vs `160/6`), India vs South Africa 2024 Final (`176/7` vs `169/8`), Pakistan vs England 2022 Final (`137/8` vs `138/5`), and India vs Australia 2024 (`205/5` vs `181/7`).
+  - Wired `HISTORIC_REPLAYS` & `getReplayForCycle` in `apps/server/src/simulator/matches.ts` (`node:fs` loader safe for Node native type-stripping) and upgraded `DemoSimulator` to replay real deliveries ball-by-ball with 12 s innings-break pause, automatic rollover off stale synthetic cycles on restart, and clean `forceWicket` divergence fallback.
+  - Added `apps/server/src/replay.test.ts` (49/49 tests passing), verified live replay (`Pakistan vs England`, `BA Stokes` opening over to `Mohammad Rizwan` & `Babar Azam`) in Chromium (`Errors: 0, Warnings: 0`).
+
 ## Next
 - Set `REDIS_URL` on your backend host if running 2+ horizontally scaled instances.
 
