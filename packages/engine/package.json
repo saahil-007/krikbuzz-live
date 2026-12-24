@@ -1,0 +1,12 @@
+{
+  "name": "@krikbuzz/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test src/score.test.ts"
+  }
+}

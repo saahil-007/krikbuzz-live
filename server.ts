@@ -3,13 +3,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
-import { createApiApp } from './server/app.ts';
-import { hashPassword, resolveJwtSecret } from './server/auth/service.ts';
-import { InMemoryBus } from './server/bus/index.ts';
-import { loadConfig } from './server/config.ts';
-import { createStore } from './server/db/index.ts';
-import { DemoSimulator } from './server/simulator/demo.ts';
-import { WsHub } from './server/ws/hub.ts';
+import { createApiApp } from './apps/server/src/app.ts';
+import { hashPassword, resolveJwtSecret } from './apps/server/src/auth/service.ts';
+import { InMemoryBus } from './apps/server/src/bus/index.ts';
+import { loadConfig } from './apps/server/src/config.ts';
+import { createStore } from './apps/server/src/db/index.ts';
+import { DemoSimulator } from './apps/server/src/simulator/demo.ts';
+import { WsHub } from './apps/server/src/ws/hub.ts';
 
 const config = loadConfig();
 const jwtSecret = resolveJwtSecret(config);
@@ -23,11 +23,14 @@ const simulator = new DemoSimulator(store, bus, {
 const app = createApiApp({
   store,
   simulator,
+  bus,
   jwtSecret,
+  corsOrigins: config.CORS_ORIGINS,
   onActivity: () => simulator.noteActivity(),
 });
 const server = http.createServer(app);
 const wsHub = new WsHub(store, bus, {
+  allowedOrigins: config.CORS_ORIGINS,
   onViewerCountChange: (count) => simulator.setViewerCount(count),
 });
 wsHub.attachToServer(server);
@@ -52,14 +55,19 @@ async function start() {
   await seedAdminIfConfigured();
   await simulator.init();
 
-  if (config.NODE_ENV === 'production' && fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  if (config.NODE_ENV === 'production') {
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    } else {
+      console.log('[krikbuzz] Running in API-only mode (no dist/ folder found).');
+    }
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      configFile: path.join(rootDir, 'vite.config.ts'),
       server: { middlewareMode: true },
       appType: 'spa',
     });

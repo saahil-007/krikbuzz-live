@@ -1,0 +1,601 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
+import {
+  BallsResponseSchema,
+  ChatHistoryResponseSchema,
+  ChatMessageSchema,
+  LeaderboardResponseSchema,
+  PredictionRecordSchema,
+  WsMessageSchema,
+  type BallEvent,
+  type Bucket,
+  type ChatMessage,
+  type LeaderboardResponse,
+  type MatchSummary,
+  type OverSettledWs,
+  type PredictionRecord,
+} from '../../../../packages/contract/src/index.ts';
+import {
+  applyBall,
+  createInitialMatchState,
+  foldBalls,
+  type EngineMatchState,
+  type InningsState,
+  type MatchConfig,
+} from '../../../../packages/engine/src/index.ts';
+import { apiUrl, wsUrl } from './api.ts';
+
+export type ConnectionState = 'live' | 'reconnecting' | 'catching_up' | 'offline';
+
+const PredictionsListResponseSchema = z.object({
+  predictions: z.array(PredictionRecordSchema),
+});
+
+interface SnapshotResponse {
+  match: MatchSummary;
+  state: {
+    matchId: string;
+    title: string;
+    cycle: number;
+    latestSeq: number;
+    config?: MatchConfig;
+    currentInnings: 1 | 2;
+    innings1: InningsState;
+    innings2: InningsState | null;
+    completed: boolean;
+    resultText: string | null;
+    recentBalls: BallEvent[];
+  };
+}
+
+function buildConfigFromSnapshot(snap: SnapshotResponse): MatchConfig {
+  if (snap.state.config) {
+    return snap.state.config;
+  }
+  const inn1 = snap.state.innings1;
+  const inn2 = snap.state.innings2;
+  return {
+    matchId: snap.match.id,
+    title: snap.match.title,
+    maxOvers: 20,
+    innings1: {
+      team: snap.match.teams[0],
+      battingOrder: Object.keys(inn1.batters),
+      bowlingOrder: Object.keys(inn2?.bowlers ?? {}),
+    },
+    innings2: {
+      team: snap.match.teams[1],
+      battingOrder: Object.keys(inn2?.batters ?? {}),
+      bowlingOrder: Object.keys(inn1.bowlers),
+    },
+  };
+}
+
+function fallbackLine(ball: BallEvent): string {
+  if (ball.wicket) {
+    return `${ball.wicket.batter} out (${ball.wicket.type}) off ${ball.bowler}.`;
+  }
+  if (ball.extraType === 'wide') {
+    return `Wide ball from ${ball.bowler}${ball.extraRuns > 1 ? `, ${ball.extraRuns} extras` : ''}.`;
+  }
+  if (ball.extraType === 'noball') {
+    return `No-ball by ${ball.bowler}${ball.runsBat > 0 ? `, ${ball.runsBat} off the bat` : ''}. Free hit next.`;
+  }
+  if (ball.extraType === 'bye' || ball.extraType === 'legbye') {
+    return `${ball.extraRuns} ${ball.extraType === 'bye' ? 'bye' : 'leg bye'}${ball.extraRuns > 1 ? 's' : ''}.`;
+  }
+  if (ball.runsBat === 6) return `${ball.batter} launches ${ball.bowler} for six!`;
+  if (ball.runsBat === 4) return `${ball.batter} drives ${ball.bowler} for four.`;
+  if (ball.runsBat === 0) return `Dot ball from ${ball.bowler} to ${ball.batter}.`;
+  return `${ball.batter} takes ${ball.runsBat} run${ball.runsBat === 1 ? '' : 's'} off ${ball.bowler}.`;
+}
+
+export interface LiveFeedState {
+  loading: boolean;
+  error: string | null;
+  summary: MatchSummary | null;
+  matchState: EngineMatchState | null;
+  balls: BallEvent[];
+  commentaryMap: Record<number, { text: string; source: 'ai' | 'template' }>;
+  leaderboard: LeaderboardResponse;
+  predictions: PredictionRecord[];
+  chatMessages: ChatMessage[];
+  lastSettled: OverSettledWs | null;
+  connection: ConnectionState;
+  missedCount: number;
+  viewers: number;
+  lastUpdatedAt: string | null;
+  lastBallOvers: string;
+  flashEvent: { kind: 'four' | 'six' | 'wicket'; key: number } | null;
+  announcement: string;
+  reload: () => void;
+  submitPrediction: (innings: 1 | 2, over: number, bucket: Bucket) => Promise<PredictionRecord>;
+  sendChat: (text: string) => Promise<ChatMessage>;
+}
+
+export function useMatchFeed(matchId: string, token: string | null = null): LiveFeedState {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<MatchSummary | null>(null);
+  const [matchState, setMatchState] = useState<EngineMatchState | null>(null);
+  const [balls, setBalls] = useState<BallEvent[]>([]);
+  const [commentaryMap, setCommentaryMap] = useState<Record<number, { text: string; source: 'ai' | 'template' }>>({});
+  const [leaderboard, setLeaderboard] = useState<LeaderboardResponse>({ rows: [], me: null });
+  const [predictions, setPredictions] = useState<PredictionRecord[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [lastSettled, setLastSettled] = useState<OverSettledWs | null>(null);
+  const [connection, setConnection] = useState<ConnectionState>(
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
+  );
+  const [missedCount, setMissedCount] = useState(0);
+  const [viewers, setViewers] = useState(1);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [flashEvent, setFlashEvent] = useState<{ kind: 'four' | 'six' | 'wicket'; key: number } | null>(null);
+  const [announcement, setAnnouncement] = useState('');
+  const [epoch, setEpoch] = useState(0);
+
+  const lastSeqRef = useRef(0);
+  const stateRef = useRef<EngineMatchState | null>(null);
+  const configRef = useRef<MatchConfig | null>(null);
+  const cycleRef = useRef<number>(1);
+  const gapFillingRef = useRef(false);
+  const tokenRef = useRef<string | null>(token);
+  tokenRef.current = token;
+
+  const reload = useCallback(() => {
+    setEpoch((e) => e + 1);
+  }, []);
+
+  const refreshLeaderboardAndPredictions = useCallback(
+    async (authToken: string | null) => {
+      const headers: Record<string, string> = authToken
+        ? { Authorization: `Bearer ${authToken}` }
+        : {};
+
+      const [lbRes, predRes] = await Promise.all([
+        fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`), { headers }).catch(
+          () => null,
+        ),
+        authToken
+          ? fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/predictions`), { headers }).catch(
+              () => null,
+            )
+          : Promise.resolve(null),
+      ]);
+
+      if (lbRes && lbRes.ok) {
+        const parsedLb = LeaderboardResponseSchema.safeParse(await lbRes.json().catch(() => null));
+        if (parsedLb.success) {
+          setLeaderboard(parsedLb.data);
+        }
+      }
+
+      if (!authToken) {
+        setPredictions([]);
+      } else if (predRes && predRes.ok) {
+        const parsedPred = PredictionsListResponseSchema.safeParse(
+          await predRes.json().catch(() => null),
+        );
+        if (parsedPred.success) {
+          setPredictions(parsedPred.data.predictions);
+        }
+      }
+    },
+    [matchId],
+  );
+
+  useEffect(() => {
+    if (!loading) {
+      void refreshLeaderboardAndPredictions(token);
+    }
+  }, [token, matchId, loading, refreshLeaderboardAndPredictions]);
+
+  useEffect(() => {
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let attempt = 0;
+
+    const applyIncomingBall = (ball: BallEvent, silentCatchup = false) => {
+      if (ball.seq <= lastSeqRef.current) return;
+
+      lastSeqRef.current = ball.seq;
+      setLastUpdatedAt(ball.ts);
+
+      // Cycle rollover resets current match state cleanly
+      if (ball.cycle !== cycleRef.current || !stateRef.current || !configRef.current) {
+        cycleRef.current = ball.cycle;
+        if (configRef.current) {
+          stateRef.current = createInitialMatchState(configRef.current, ball.cycle);
+        }
+        setBalls([]);
+        setLastSettled(null);
+        void refreshLeaderboardAndPredictions(tokenRef.current);
+      }
+
+      if (stateRef.current) {
+        stateRef.current = applyBall(stateRef.current, ball);
+        const nextState = stateRef.current;
+        setMatchState(nextState);
+        const activeInn =
+          nextState.currentInnings === 2 && nextState.innings2
+            ? nextState.innings2
+            : nextState.innings1;
+        setSummary((prev) =>
+          prev
+            ? {
+                ...prev,
+                cycle: nextState.cycle,
+                latestSeq: ball.seq,
+                innings: activeInn.innings,
+                runs: activeInn.runs,
+                wickets: activeInn.wickets,
+                overs: activeInn.overs,
+                runRate: activeInn.runRate,
+                target: activeInn.target,
+              }
+            : prev,
+        );
+      }
+
+      setBalls((prev) => {
+        if (prev.some((b) => b.seq === ball.seq)) return prev;
+        return [...prev.slice(-119), ball];
+      });
+
+      setCommentaryMap((prev) => {
+        if (prev[ball.seq]) return prev;
+        return {
+          ...prev,
+          [ball.seq]: {
+            text: ball.commentary ?? fallbackLine(ball),
+            source: ball.commentary ? 'ai' : 'template',
+          },
+        };
+      });
+
+      if (!silentCatchup) {
+        if (ball.wicket) {
+          setFlashEvent({ kind: 'wicket', key: ball.seq });
+          setAnnouncement(
+            `Wicket! ${ball.wicket.batter} out ${ball.wicket.type} in over ${ball.over}.${ball.ballInOver}.`,
+          );
+        } else if (ball.runsBat === 6) {
+          setFlashEvent({ kind: 'six', key: ball.seq });
+          setAnnouncement(`Six runs by ${ball.batter} in over ${ball.over}.${ball.ballInOver}.`);
+        } else if (ball.runsBat === 4) {
+          setFlashEvent({ kind: 'four', key: ball.seq });
+          setAnnouncement(`Four runs by ${ball.batter} in over ${ball.over}.${ball.ballInOver}.`);
+        } else if (ball.legal && ball.ballInOver === 6) {
+          const active =
+            stateRef.current?.currentInnings === 2
+              ? stateRef.current?.innings2
+              : stateRef.current?.innings1;
+          if (active) {
+            setAnnouncement(
+              `End of over ${ball.over}. Score ${active.runs} for ${active.wickets}.`,
+            );
+          }
+        }
+      }
+    };
+
+    const fillGapAndApply = async (incomingBall: BallEvent) => {
+      if (gapFillingRef.current) return;
+      gapFillingRef.current = true;
+      setConnection('catching_up');
+      try {
+        const res = await fetch(
+          apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${lastSeqRef.current}`),
+        );
+        if (res.ok) {
+          const parsed = BallsResponseSchema.parse(await res.json());
+          setMissedCount(parsed.balls.length);
+          for (const b of parsed.balls) {
+            applyIncomingBall(b, true);
+          }
+        }
+        applyIncomingBall(incomingBall, false);
+      } finally {
+        gapFillingRef.current = false;
+        setConnection('live');
+        setMissedCount(0);
+      }
+    };
+
+    const connectSocket = () => {
+      if (disposed) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setConnection('offline');
+        return;
+      }
+
+      const since = lastSeqRef.current;
+      const url = wsUrl(`/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`);
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        if (disposed) return;
+        attempt = 0;
+        setConnection('live');
+        setMissedCount(0);
+      };
+
+      ws.onmessage = (ev) => {
+        if (disposed) return;
+        let parsed: ReturnType<typeof WsMessageSchema.safeParse>;
+        try {
+          parsed = WsMessageSchema.safeParse(JSON.parse(String(ev.data)));
+        } catch {
+          return;
+        }
+        if (!parsed.success) return;
+        const msg = parsed.data;
+
+        if (msg.type === 'ball') {
+          if (msg.seq <= lastSeqRef.current) return;
+          if (lastSeqRef.current > 0 && msg.seq > lastSeqRef.current + 1) {
+            void fillGapAndApply(msg);
+          } else {
+            applyIncomingBall(msg, false);
+          }
+        } else if (msg.type === 'commentary') {
+          setCommentaryMap((prev) => ({
+            ...prev,
+            [msg.ballSeq]: { text: msg.text, source: msg.source },
+          }));
+        } else if (msg.type === 'presence') {
+          setViewers(msg.viewers);
+        } else if (msg.type === 'over_settled') {
+          setLastSettled(msg);
+          if (tokenRef.current) {
+            void refreshLeaderboardAndPredictions(tokenRef.current);
+          }
+        } else if (msg.type === 'leaderboard') {
+          setLeaderboard((prev) => ({ rows: msg.rows, me: prev.me }));
+          if (tokenRef.current) {
+            void refreshLeaderboardAndPredictions(tokenRef.current);
+          }
+        } else if (msg.type === 'chat') {
+          const nextChat: ChatMessage = {
+            id: msg.id,
+            matchId: msg.matchId,
+            userId: msg.userId,
+            name: msg.name,
+            text: msg.text,
+            flags: [],
+            createdAt: msg.createdAt,
+          };
+          setChatMessages((prev) =>
+            prev.some((m) => m.id === nextChat.id) ? prev : [...prev.slice(-99), nextChat],
+          );
+        }
+      };
+
+      ws.onclose = () => {
+        if (disposed) return;
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setConnection('offline');
+          return;
+        }
+        setConnection('reconnecting');
+        const base = Math.min(8000, 500 * 2 ** attempt);
+        const jitter = Math.round(Math.random() * 400);
+        attempt += 1;
+        reconnectTimer = window.setTimeout(connectSocket, base + jitter);
+      };
+
+      ws.onerror = () => {
+        ws?.close();
+      };
+    };
+
+    const boot = async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}`));
+        if (!res.ok) {
+          throw new Error("Couldn't load the feed.");
+        }
+        const snap = (await res.json()) as SnapshotResponse;
+        if (disposed) return;
+
+        const authHeaders: Record<string, string> = tokenRef.current
+          ? { Authorization: `Bearer ${tokenRef.current}` }
+          : {};
+
+        const [ballsRes, chatRes, lbRes, predRes] = await Promise.all([
+          fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=0`)),
+          fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/chat`)).catch(() => null),
+          fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`), {
+            headers: authHeaders,
+          }).catch(() => null),
+          tokenRef.current
+            ? fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/predictions`), {
+                headers: authHeaders,
+              }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (disposed) return;
+
+        const allStored = ballsRes.ok
+          ? BallsResponseSchema.parse(await ballsRes.json()).balls
+          : snap.state.recentBalls;
+        const cycleBalls = allStored.filter((b) => b.cycle === snap.match.cycle);
+
+        if (chatRes && chatRes.ok) {
+          const parsedChat = ChatHistoryResponseSchema.safeParse(await chatRes.json().catch(() => null));
+          if (parsedChat.success) {
+            setChatMessages(parsedChat.data.messages);
+          }
+        }
+        if (lbRes && lbRes.ok) {
+          const parsedLb = LeaderboardResponseSchema.safeParse(await lbRes.json().catch(() => null));
+          if (parsedLb.success) {
+            setLeaderboard(parsedLb.data);
+          }
+        }
+        if (predRes && predRes.ok) {
+          const parsedPred = PredictionsListResponseSchema.safeParse(
+            await predRes.json().catch(() => null),
+          );
+          if (parsedPred.success) {
+            setPredictions(parsedPred.data.predictions);
+          }
+        } else if (!tokenRef.current) {
+          setPredictions([]);
+        }
+
+        const cfg = buildConfigFromSnapshot(snap);
+        configRef.current = cfg;
+        cycleRef.current = snap.match.cycle;
+
+        const folded = foldBalls(cfg, cycleBalls, snap.match.cycle);
+        stateRef.current = folded;
+        lastSeqRef.current = Math.max(snap.match.latestSeq, cycleBalls.at(-1)?.seq ?? 0);
+
+        setSummary(snap.match);
+        setMatchState(folded);
+        setBalls(cycleBalls.slice(-120));
+        setLastUpdatedAt(cycleBalls.at(-1)?.ts ?? new Date().toISOString());
+
+        const initComm: Record<number, { text: string; source: 'ai' | 'template' }> = {};
+        for (const b of cycleBalls) {
+          initComm[b.seq] = {
+            text: b.commentary ?? fallbackLine(b),
+            source: b.commentary ? 'ai' : 'template',
+          };
+        }
+        setCommentaryMap(initComm);
+        setLoading(false);
+
+        connectSocket();
+      } catch {
+        if (!disposed) {
+          setLoading(false);
+          setError("Couldn't load the feed.");
+          setConnection(
+            typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
+          );
+        }
+      }
+    };
+
+    const handleOnline = () => {
+      if (disposed) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        connectSocket();
+      }
+    };
+
+    const handleOffline = () => {
+      if (!disposed) setConnection('offline');
+    };
+
+    const handleVisibility = () => {
+      if (disposed || document.visibilityState !== 'visible') return;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        connectSocket();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    void boot();
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [matchId, epoch, refreshLeaderboardAndPredictions]);
+
+  const submitPrediction = useCallback(
+    async (innings: 1 | 2, over: number, bucket: Bucket): Promise<PredictionRecord> => {
+      const authToken = tokenRef.current;
+      if (!authToken) {
+        throw new Error('Sign in to lock a prediction.');
+      }
+      const res = await fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/predictions`), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ innings, over, bucket }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(json.error || 'Could not lock prediction.');
+      }
+      const record = PredictionRecordSchema.parse(json);
+      setPredictions((prev) => (prev.some((p) => p.id === record.id) ? prev : [...prev, record]));
+      void refreshLeaderboardAndPredictions(authToken);
+      return record;
+    },
+    [matchId, refreshLeaderboardAndPredictions],
+  );
+
+  const sendChat = useCallback(
+    async (text: string): Promise<ChatMessage> => {
+      const authToken = tokenRef.current;
+      if (!authToken) {
+        throw new Error('Sign in to join the stands.');
+      }
+      const res = await fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/chat`), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ text }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(json.error || 'Could not post message.');
+      }
+      const saved = ChatMessageSchema.parse(json);
+      setChatMessages((prev) =>
+        prev.some((m) => m.id === saved.id) ? prev : [...prev.slice(-99), saved],
+      );
+      return saved;
+    },
+    [matchId],
+  );
+
+  const activeInnings =
+    matchState?.currentInnings === 2 && matchState.innings2
+      ? matchState.innings2
+      : matchState?.innings1;
+
+  return {
+    loading,
+    error,
+    summary,
+    matchState,
+    balls,
+    commentaryMap,
+    leaderboard,
+    predictions,
+    chatMessages,
+    lastSettled,
+    connection,
+    missedCount,
+    viewers,
+    lastUpdatedAt,
+    lastBallOvers: activeInnings?.overs ?? summary?.overs ?? '0.0',
+    flashEvent,
+    announcement,
+    reload,
+    submitPrediction,
+    sendChat,
+  };
+}

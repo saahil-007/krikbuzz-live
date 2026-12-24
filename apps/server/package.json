@@ -1,0 +1,11 @@
+{
+  "name": "@krikbuzz/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx ../../server.ts",
+    "start": "node ../../server.ts",
+    "test": "tsx --test src/phase2.test.ts src/phase3.test.ts"
+  }
+}

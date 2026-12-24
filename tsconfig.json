@@ -19,10 +19,20 @@
     "paths": {
       "@/*": [
         "./*"
+      ],
+      "@krikbuzz/contract": [
+        "./packages/contract/src/index.ts"
+      ],
+      "@krikbuzz/engine": [
+        "./packages/engine/src/index.ts"
       ]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist"]
+  "exclude": [
+    "dist",
+    "apps/*/dist",
+    "packages/*/dist"
+  ]
 }
