@@ -79,7 +79,9 @@ export class PgMatchStore implements MatchStore {
 
   async init(): Promise<void> {
     await this.pool.query(`
-      CREATE TABLE IF NOT EXISTS users (
+      CREATE SCHEMA IF NOT EXISTS krikbuzz;
+
+      CREATE TABLE IF NOT EXISTS krikbuzz.users (
         id TEXT PRIMARY KEY,
         email TEXT NOT NULL,
         password_hash TEXT NOT NULL,
@@ -87,9 +89,9 @@ export class PgMatchStore implements MatchStore {
         role TEXT NOT NULL DEFAULT 'fan',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
-      CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_idx ON users (lower(email));
+      CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_idx ON krikbuzz.users (lower(email));
 
-      CREATE TABLE IF NOT EXISTS matches (
+      CREATE TABLE IF NOT EXISTS krikbuzz.matches (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
         teams JSONB NOT NULL,
@@ -100,7 +102,7 @@ export class PgMatchStore implements MatchStore {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
-      CREATE TABLE IF NOT EXISTS balls (
+      CREATE TABLE IF NOT EXISTS krikbuzz.balls (
         match_id TEXT NOT NULL,
         seq INTEGER NOT NULL,
         cycle INTEGER NOT NULL,
@@ -119,9 +121,9 @@ export class PgMatchStore implements MatchStore {
         PRIMARY KEY (match_id, seq)
       );
       CREATE INDEX IF NOT EXISTS balls_match_cycle_innings_over_idx
-        ON balls (match_id, cycle, innings, over);
+        ON krikbuzz.balls (match_id, cycle, innings, over);
 
-      CREATE TABLE IF NOT EXISTS commentary (
+      CREATE TABLE IF NOT EXISTS krikbuzz.commentary (
         match_id TEXT NOT NULL,
         ball_seq INTEGER NOT NULL,
         text TEXT NOT NULL,
@@ -130,7 +132,7 @@ export class PgMatchStore implements MatchStore {
         PRIMARY KEY (match_id, ball_seq)
       );
 
-      CREATE TABLE IF NOT EXISTS predictions (
+      CREATE TABLE IF NOT EXISTS krikbuzz.predictions (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
         match_id TEXT NOT NULL,
@@ -143,9 +145,9 @@ export class PgMatchStore implements MatchStore {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE UNIQUE INDEX IF NOT EXISTS predictions_unique_idx
-        ON predictions (match_id, cycle, innings, over, user_id);
+        ON krikbuzz.predictions (match_id, cycle, innings, over, user_id);
 
-      CREATE TABLE IF NOT EXISTS chat_messages (
+      CREATE TABLE IF NOT EXISTS krikbuzz.chat_messages (
         id TEXT PRIMARY KEY,
         match_id TEXT NOT NULL,
         user_id TEXT NOT NULL,
@@ -155,33 +157,7 @@ export class PgMatchStore implements MatchStore {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS chat_match_created_idx
-        ON chat_messages (match_id, created_at);
-
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '';
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT 'Fan';
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'fan';
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-      CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_idx ON users (lower(email));
-
-      ALTER TABLE matches ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'live';
-      ALTER TABLE matches ADD COLUMN IF NOT EXISTS cycle INTEGER NOT NULL DEFAULT 1;
-      ALTER TABLE matches ADD COLUMN IF NOT EXISTS next_seq INTEGER NOT NULL DEFAULT 1;
-      ALTER TABLE matches ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-
-      ALTER TABLE balls ADD COLUMN IF NOT EXISTS extra_type TEXT;
-      ALTER TABLE balls ADD COLUMN IF NOT EXISTS extra_runs SMALLINT NOT NULL DEFAULT 0;
-      ALTER TABLE balls ADD COLUMN IF NOT EXISTS wicket JSONB;
-      ALTER TABLE balls ADD COLUMN IF NOT EXISTS ts TIMESTAMPTZ NOT NULL DEFAULT NOW();
-
-      ALTER TABLE commentary ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'engine';
-      ALTER TABLE commentary ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-
-      ALTER TABLE predictions ADD COLUMN IF NOT EXISTS points INTEGER;
-      ALTER TABLE predictions ADD COLUMN IF NOT EXISTS actual_runs INTEGER;
-      ALTER TABLE predictions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-
-      ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS flags JSONB NOT NULL DEFAULT '[]'::jsonb;
-      ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+        ON krikbuzz.chat_messages (match_id, created_at);
     `);
   }
 
@@ -399,7 +375,7 @@ export class PgMatchStore implements MatchStore {
       try {
         await client.query('BEGIN');
         const lockRes = await client.query<{ next_seq: number }>(
-          'SELECT next_seq FROM matches WHERE id = $1 FOR UPDATE',
+          'SELECT next_seq FROM krikbuzz.matches WHERE id = $1 FOR UPDATE',
           [input.matchId],
         );
         if (lockRes.rowCount === 0) {
@@ -409,7 +385,7 @@ export class PgMatchStore implements MatchStore {
         const ts = new Date();
 
         await client.query(
-          `INSERT INTO balls (
+          `INSERT INTO krikbuzz.balls (
             match_id, seq, cycle, innings, over, ball_in_over, legal,
             batter, non_striker, bowler, runs_bat, extra_type, extra_runs, wicket, ts
           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
@@ -433,7 +409,7 @@ export class PgMatchStore implements MatchStore {
         );
 
         await client.query(
-          `UPDATE matches
+          `UPDATE krikbuzz.matches
              SET next_seq = $2,
                  cycle = $3,
                  title = COALESCE($4, title),
@@ -602,8 +578,8 @@ export class PgMatchStore implements MatchStore {
           MAX(p.created_at) FILTER (WHERE COALESCE(p.points, 0) > 0),
           MIN(p.created_at)
         ) AS reached_at
-      FROM predictions p
-      LEFT JOIN users u ON u.id = p.user_id
+      FROM krikbuzz.predictions p
+      LEFT JOIN krikbuzz.users u ON u.id = p.user_id
       WHERE p.match_id = $1 AND p.cycle = $2
       GROUP BY p.user_id, u.name
       ORDER BY points DESC, exact_hits DESC, reached_at ASC, p.user_id ASC

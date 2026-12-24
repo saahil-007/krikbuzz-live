@@ -65,13 +65,18 @@ async function start() {
       console.log('[krikbuzz] Running in API-only mode (no dist/ folder found).');
     }
   } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      configFile: path.join(rootDir, 'vite.config.ts'),
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        configFile: path.join(rootDir, 'vite.config.ts'),
+        server: { middlewareMode: true },
+        appType: 'spa',
+      }),
+    );
+    app.use((req, res, next) => {
+      vitePromise
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
     });
-    app.use(vite.middlewares);
   }
 
   const listenPort =

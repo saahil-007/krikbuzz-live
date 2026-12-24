@@ -92,15 +92,21 @@ interface Spot {
 // +1 = naturally faces right, -1 = naturally faces left (only peep-03 faces left)
 const PEEP_FACING: readonly (1 | -1)[] = [1, 1, -1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
 
-export function computeTierCounts(width: number): [number, number, number, number] {
+export function computeTierCounts(width: number, height = 360): [number, number, number, number] {
   const safeW = Math.max(320, width);
-  // Scale crowd density smoothly across mobile (~390px), tablet (~768-1024px), and wide PC (~1440-1920px+)
-  const frontCount = Math.max(6, Math.min(17, Math.round(safeW / 110)));
+  const safeH = Math.max(200, height);
+  // Compute dynamic density from both viewport width and rendered character footprint
+  const spanPx = safeW * 1.24;
+  const frontH = Math.min(340, Math.max(165, safeH * 0.74), safeW * 0.62);
+  const frontW = frontH / (324 / 240);
+  const byWidth = Math.round(safeW / 96);
+  const byFootprint = Math.round(spanPx / (frontW * 0.66));
+  const front = Math.max(7, Math.min(20, Math.max(byWidth, Math.round(byFootprint * 0.85))));
   return [
-    Math.max(5, frontCount - 1),
-    frontCount + 1,
-    frontCount + 1,
-    frontCount,
+    Math.min(22, front + 1), // far back row (fills horizon gaps)
+    Math.min(23, front + 2), // upper-mid row
+    Math.min(23, front + 2), // lower-mid row
+    front,                   // front row (clear faces + overlapping shoulders)
   ];
 }
 
@@ -445,7 +451,8 @@ export function CricketCrowdHero({
       p.h = d.h;
       p.dir = band.dir;
       p.speed = band.speed;
-      const jitterX = 0.2 + rnd() * 0.6;
+      // Mild stagger keeps organic crowd feel without leaving accidental gaps in a tier
+      const jitterX = 0.32 + rnd() * 0.36;
       p.x = SPAN_MIN + ((slot + jitterX) / tierSize) * SPAN;
       p.busy = false;
       p.ph = rnd() * 6.283;
@@ -542,7 +549,7 @@ export function CricketCrowdHero({
       fx.width = W * dpr;
       fx.height = H * dpr;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const nextCounts = computeTierCounts(W);
+      const nextCounts = computeTierCounts(W, H);
       if (nextCounts.some((c, i) => c !== currentTierCounts[i])) {
         buildCrowd(nextCounts);
       } else {

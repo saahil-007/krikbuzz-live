@@ -3,7 +3,7 @@ import {
   index,
   integer,
   jsonb,
-  pgTable,
+  pgSchema,
   primaryKey,
   smallint,
   text,
@@ -14,7 +14,9 @@ import { sql } from 'drizzle-orm';
 import type { ExtraType, TeamInfo, Wicket } from '../../../../packages/contract/src/index.ts';
 import type { MatchConfig } from '../../../../packages/engine/src/index.ts';
 
-export const users = pgTable(
+export const krikbuzzSchema = pgSchema('krikbuzz');
+
+export const users = krikbuzzSchema.table(
   'users',
   {
     id: text('id').primaryKey(),
@@ -27,7 +29,7 @@ export const users = pgTable(
   (t) => [uniqueIndex('users_email_lower_idx').on(sql`lower(${t.email})`)],
 );
 
-export const matches = pgTable('matches', {
+export const matches = krikbuzzSchema.table('matches', {
   id: text('id').primaryKey(),
   title: text('title').notNull(),
   teams: jsonb('teams').$type<[TeamInfo, TeamInfo]>().notNull(),
@@ -38,7 +40,7 @@ export const matches = pgTable('matches', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const balls = pgTable(
+export const balls = krikbuzzSchema.table(
   'balls',
   {
     matchId: text('match_id').notNull(),
@@ -63,7 +65,7 @@ export const balls = pgTable(
   ],
 );
 
-export const commentary = pgTable(
+export const commentary = krikbuzzSchema.table(
   'commentary',
   {
     matchId: text('match_id').notNull(),
@@ -75,7 +77,7 @@ export const commentary = pgTable(
   (t) => [primaryKey({ columns: [t.matchId, t.ballSeq] })],
 );
 
-export const predictions = pgTable(
+export const predictions = krikbuzzSchema.table(
   'predictions',
   {
     id: text('id').primaryKey(),
@@ -94,7 +96,7 @@ export const predictions = pgTable(
   ],
 );
 
-export const chatMessages = pgTable(
+export const chatMessages = krikbuzzSchema.table(
   'chat_messages',
   {
     id: text('id').primaryKey(),
