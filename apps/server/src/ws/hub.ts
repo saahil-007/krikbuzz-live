@@ -114,6 +114,10 @@ export class WsHub {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
 
       if (client.mode === 'buffering') {
+        if (client.queued.length >= 1000) {
+          client.ws.terminate();
+          continue;
+        }
         client.queued.push(msg);
         continue;
       }

@@ -30,7 +30,7 @@ const HELP_RE =
   /\b(who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do|what\s+can\s+i\s+ask|help\s+me|^help$|^commands$|^menu$|how\s+does\s+this\s+work)\b/i;
 
 const WIN_OUTLOOK_RE =
-  /\b(who\s+will\s+win|who'?s\s+winning|whos\s+winning|who\s+is\s+winning|who'?s\s+ahead|whos\s+ahead|who\s+is\s+ahead|who\s+has\s+the\s+edge|upper\s+hand|win\s*(%|percent|percentage|prob|probability|chance|chances|odds|predictor)?|chances?\s+of|chance\s+to\s+win|predict|prediction|forecast\s+the\s+match|likely\s+to\s+win|favor|favour|favourite|favorite|can\s+.+\s+(win|chase|defend)|will\s+.+\s+(win|chase|defend)|projected\s+score|par\s+score|what\s+total|final\s+score\s+prediction)\b/i;
+  /\b(who\s+won|winner|match\s+result|what\s+was\s+the\s+result|final\s+result|who\s+will\s+win|who'?s\s+winning|whos\s+winning|who\s+is\s+winning|who'?s\s+ahead|whos\s+ahead|who\s+is\s+ahead|who\s+has\s+the\s+edge|upper\s+hand|win\s*(%|percent|percentage|prob|probability|chance|chances|odds|predictor)?|chances?\s+of|chance\s+to\s+win|predict|prediction|forecast\s+the\s+match|likely\s+to\s+win|favor|favour|favourite|favorite|can\s+.+\s+(win|chase|defend)|will\s+.+\s+(win|chase|defend)|projected\s+score|par\s+score|what\s+total|final\s+score\s+prediction)\b/i;
 
 const MOMENTUM_RE =
   /\b(momentum|pulse\s+check|how\s+is\s+the\s+match\s+going|how'?s\s+the\s+match|hows\s+the\s+match|how\s+is\s+.+\s+going|what'?s\s+happening|whats\s+happening|match\s+situation|situation|match\s+summary|give\s+me\s+a\s+summary|recap|overview|brief\s+me|update\s+me|quick\s+update|last\s+few\s+overs|recent\s+overs|recent\s+form|in\s+control|on\s+top)\b/i;

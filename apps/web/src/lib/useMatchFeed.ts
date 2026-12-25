@@ -18,7 +18,6 @@ import {
 } from '../../../../packages/contract/src/index.ts';
 import {
   applyBall,
-  createInitialMatchState,
   foldBalls,
   type EngineMatchState,
   type InningsState,
@@ -194,6 +193,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
   const lastSeqRef = useRef(0);
   const stateRef = useRef<EngineMatchState | null>(null);
   const configRef = useRef<MatchConfig | null>(null);
+  const lastSnapRef = useRef<SnapshotResponse | null>(null);
   const cycleRef = useRef<number>(1);
   const gapFillingRef = useRef(false);
   const tokenRef = useRef<string | null>(token);
@@ -253,23 +253,94 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
     let reconnectTimer: number | null = null;
     let attempt = 0;
 
+    let cycleSyncPromise: Promise<void> | null = null;
+    let bufferedCycleBalls: BallEvent[] = [];
+
+    const syncCycleSnapshot = (expectedCycle: number) => {
+      if (cycleSyncPromise || isArchive || disposed) return;
+      cycleSyncPromise = (async () => {
+        try {
+          const [snapRes, ballsRes] = await Promise.all([
+            fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}`)),
+            fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=0`)),
+          ]);
+          if (disposed || !snapRes.ok) return;
+          const snap = (await snapRes.json()) as SnapshotResponse;
+          if (disposed) return;
+
+          const allStored = ballsRes.ok
+            ? BallsResponseSchema.parse(await ballsRes.json()).balls
+            : snap.state.recentBalls;
+          const activeCycle = Math.max(expectedCycle, snap.match.cycle);
+          const mergedMap = new Map<number, BallEvent>();
+          for (const b of allStored) {
+            if (b.cycle === activeCycle) mergedMap.set(b.seq, b);
+          }
+          for (const b of bufferedCycleBalls) {
+            if (b.cycle === activeCycle) mergedMap.set(b.seq, b);
+          }
+          const mergedBalls = Array.from(mergedMap.values()).sort((a, b) => a.seq - b.seq);
+
+          const cfg = buildConfigFromSnapshot(snap);
+          configRef.current = cfg;
+          lastSnapRef.current = snap;
+          cycleRef.current = activeCycle;
+
+          const folded = foldBalls(cfg, mergedBalls, activeCycle);
+          stateRef.current = folded;
+          lastSeqRef.current = Math.max(snap.match.latestSeq, mergedBalls.at(-1)?.seq ?? 0);
+
+          setSummary(snap.match);
+          setMatchState(folded);
+          setBalls(mergedBalls.slice(-260));
+          setLastUpdatedAt(mergedBalls.at(-1)?.ts ?? new Date().toISOString());
+          writeCachedScorecard(matchId, snap, mergedBalls);
+
+          const initComm: Record<number, { text: string; source: 'ai' | 'template' }> = {};
+          for (const b of mergedBalls) {
+            initComm[b.seq] = {
+              text: b.commentary ?? fallbackLine(b),
+              source: b.commentary ? 'ai' : 'template',
+            };
+          }
+          setCommentaryMap(initComm);
+
+          void refreshLeaderboardAndPredictions(tokenRef.current);
+        } catch {
+          // Will resync on next reconnect if transient failure
+        } finally {
+          bufferedCycleBalls = [];
+          cycleSyncPromise = null;
+        }
+      })();
+    };
+
     const applyIncomingBall = (ball: BallEvent, silentCatchup = false) => {
       if (ball.seq <= lastSeqRef.current) return;
 
       lastSeqRef.current = ball.seq;
       setLastUpdatedAt(ball.ts);
 
-      // Cycle rollover resets current match state cleanly
-      if (ball.cycle !== cycleRef.current || !stateRef.current || !configRef.current) {
-        cycleRef.current = ball.cycle;
-        if (configRef.current) {
-          stateRef.current = createInitialMatchState(configRef.current, ball.cycle);
+      // Cycle rollover or replay switch: resync full MatchConfig & snapshot instead of folding with stale teams
+      if (ball.cycle !== cycleRef.current || !stateRef.current || !configRef.current || cycleSyncPromise) {
+        if (ball.cycle !== cycleRef.current) {
+          cycleRef.current = ball.cycle;
+          stateRef.current = null;
+          setBalls([]);
+          setLastSettled(null);
+          setInningsSummaries({});
+          setMilestones([]);
         }
-        setBalls([]);
-        setLastSettled(null);
-        setInningsSummaries({});
-        setMilestones([]);
-        void refreshLeaderboardAndPredictions(tokenRef.current);
+        bufferedCycleBalls.push(ball);
+        syncCycleSnapshot(ball.cycle);
+        setCommentaryMap((prev) => ({
+          ...prev,
+          [ball.seq]: {
+            text: ball.commentary ?? fallbackLine(ball),
+            source: ball.commentary ? 'ai' : 'template',
+          },
+        }));
+        return;
       }
 
       if (stateRef.current) {
@@ -294,36 +365,56 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
         );
         const inInningsBreak =
           nextState.innings1.completed && !nextState.completed && !inn2Started;
-        setSummary((prev) =>
-          prev
-            ? {
-                ...prev,
+        setSummary((prev) => {
+          if (!prev) return prev;
+          const updatedSummary: MatchSummary = {
+            ...prev,
+            cycle: nextState.cycle,
+            latestSeq: ball.seq,
+            status: nextState.completed ? 'completed' : prev.status,
+            innings: activeInn.innings,
+            runs: activeInn.runs,
+            wickets: activeInn.wickets,
+            overs: activeInn.overs,
+            runRate: activeInn.runRate,
+            target: activeInn.target,
+            innings1Score: `${nextState.innings1.runs}/${nextState.innings1.wickets}`,
+            innings1Overs: nextState.innings1.overs,
+            innings2Score: inn2 ? `${inn2.runs}/${inn2.wickets}` : null,
+            innings2Overs: inn2 ? inn2.overs : null,
+            runsNeeded:
+              inn2 && inn2.target !== null && !nextState.completed
+                ? Math.max(0, inn2.target - inn2.runs)
+                : null,
+            ballsRemaining:
+              inn2 && inn2.target !== null && !nextState.completed
+                ? Math.max(0, maxBalls - inn2.legalBalls)
+                : null,
+            inInningsBreak,
+            resultText: nextState.resultText,
+          };
+          if ((ball.legal && ball.ballInOver === 6) || nextState.completed) {
+            const nextSnap: SnapshotResponse = {
+              match: updatedSummary,
+              state: {
+                matchId: nextState.matchId,
+                title: nextState.title,
                 cycle: nextState.cycle,
                 latestSeq: ball.seq,
-                status: nextState.completed ? 'completed' : prev.status,
-                innings: activeInn.innings,
-                runs: activeInn.runs,
-                wickets: activeInn.wickets,
-                overs: activeInn.overs,
-                runRate: activeInn.runRate,
-                target: activeInn.target,
-                innings1Score: `${nextState.innings1.runs}/${nextState.innings1.wickets}`,
-                innings1Overs: nextState.innings1.overs,
-                innings2Score: inn2 ? `${inn2.runs}/${inn2.wickets}` : null,
-                innings2Overs: inn2 ? inn2.overs : null,
-                runsNeeded:
-                  inn2 && inn2.target !== null && !nextState.completed
-                    ? Math.max(0, inn2.target - inn2.runs)
-                    : null,
-                ballsRemaining:
-                  inn2 && inn2.target !== null && !nextState.completed
-                    ? Math.max(0, maxBalls - inn2.legalBalls)
-                    : null,
-                inInningsBreak,
+                config: configRef.current ?? undefined,
+                currentInnings: nextState.currentInnings,
+                innings1: nextState.innings1,
+                innings2: nextState.innings2,
+                completed: nextState.completed,
                 resultText: nextState.resultText,
-              }
-            : prev,
-        );
+                recentBalls: nextState.balls.slice(-36),
+              },
+            };
+            lastSnapRef.current = nextSnap;
+            writeCachedScorecard(matchId, nextSnap, nextState.balls);
+          }
+          return updatedSummary;
+        });
       }
 
       setBalls((prev) => {
@@ -343,7 +434,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
       });
 
       if (!silentCatchup) {
-        if (ball.wicket) {
+        if (ball.wicket && stateRef.current && nextBallWasDismissal(ball, stateRef.current)) {
           setFlashEvent({ kind: 'wicket', key: ball.seq });
           setAnnouncement(
             `Wicket! ${ball.wicket.batter} out ${ball.wicket.type} in over ${ball.over}.${ball.ballInOver}.`,
@@ -366,6 +457,12 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
           }
         }
       }
+    };
+
+    const nextBallWasDismissal = (ball: BallEvent, stateAfter: EngineMatchState): boolean => {
+      if (!ball.wicket) return false;
+      const inn = ball.innings === 2 ? stateAfter.innings2 : stateAfter.innings1;
+      return Boolean(inn?.batters[ball.wicket.batter]?.out);
     };
 
     const fillGapAndApply = async (incomingBall: BallEvent) => {
@@ -595,6 +692,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
 
         const cfg = buildConfigFromSnapshot(snap);
         configRef.current = cfg;
+        lastSnapRef.current = snap;
         cycleRef.current = snap.match.cycle;
 
         const folded = foldBalls(cfg, cycleBalls, snap.match.cycle);

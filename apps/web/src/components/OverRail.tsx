@@ -61,30 +61,32 @@ export function OverRail({ balls, overNumber, inningsState }: OverRailProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const prevCountRef = useRef(cards.length);
+  const atEndRef = useRef(true);
 
   const syncScrollState = () => {
     const el = scrollerRef.current;
     if (!el) return;
     const distFromEnd = el.scrollWidth - el.clientWidth - el.scrollLeft;
-    setAtEnd(distFromEnd <= 16);
+    const isAtEnd = distFromEnd <= 16;
+    atEndRef.current = isAtEnd;
+    setAtEnd(isAtEnd);
     setCanScrollLeft(el.scrollLeft > 10);
   };
 
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    const newOverAdded = cards.length > prevCountRef.current;
-    prevCountRef.current = cards.length;
-    if (atEnd || newOverAdded) {
+    if (atEndRef.current) {
       el.scrollLeft = el.scrollWidth;
     }
     syncScrollState();
-  }, [cards.length, balls.length, atEnd]);
+  }, [cards.length, balls.length]);
 
   const jumpToLatest = () => {
     const el = scrollerRef.current;
     if (!el) return;
+    atEndRef.current = true;
+    setAtEnd(true);
     el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
   };
 

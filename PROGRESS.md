@@ -79,6 +79,11 @@
   - Updated `apps/web/src/components/AskSheet.tsx` with `Win chances?` & `Momentum?` chips, dynamic response labels, calmer `Match desk` badge styling, and friendlier analyst copy.
   - Added and updated tests in `apps/server/src/phase5.test.ts` (51/51 passing), verified live responses across both `/m/demo` and `/m/replay-1298150`, and checked the rendered `AskSheet` dialog in headless Chromium (`Errors: 0, Warnings: 0`).
 
+- **Deep Audit Refinements & Hardening:**
+  - Backend reliability & hardening: added `asyncHandler` + Express global JSON error middleware (`400` malformed JSON, `500` clean `/api` errors), attached `error` listeners on `PgMatchStore` pool & advisory lock client, capped in-memory moderation cache / rate-limiter buckets, added `20/min` per-user `/ask` limiter, bounded WS `'buffering'` client queue (`1000` msgs), cleared `inningsBreakUntil` reliably when advancing to innings 2, and routed completed-match `"who won?"` / `"result?"` Ask queries directly to `Final Result`.
+  - Frontend feed, UX & safety: resynchronized live cycle rollovers (`syncCycleSnapshot`) cleanly with buffered WS events and refreshed offline scorecard cache at over ends / match completion; preserved `OverRail` scroll position when inspecting earlier overs; fixed free-hit non-dismissal milestone false alerts; sanitized `returnTo` redirects (`sanitizeReturnTo`); paused Hero `requestAnimationFrame` loop when hidden or offscreen; added 10s visible-tab refresh on `/matches`; auto-focused `#ask-input` on `AskSheet` open.
+  - Added `apps/server/src/audit.test.ts` and expanded `apps/web/src/lib/milestones.test.ts` (56/56 tests passing), verified clean `compile_applet` + `lint_applet`, and inspected live desktop/mobile views & Ask Q&A in Chromium (`Errors: 0, Warnings: 0`).
+
 ## Next
 - Set `REDIS_URL` on your backend host if running 2+ horizontally scaled instances.
 

@@ -62,13 +62,25 @@ export function requireRole(role: Role): RequestHandler {
 }
 
 // PRD §11: auth rate limit (10 requests per minute per IP).
-export function createAuthRateLimiter(limit = 10, windowMs = 60_000): RequestHandler {
+export function createAuthRateLimiter(limit = 10, windowMs = 60_000, maxBuckets = 5000): RequestHandler {
   const buckets = new Map<string, number[]>();
 
   return (req: Request, res: Response, next: NextFunction) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
     const cutoff = now - windowMs;
+    if (!buckets.has(ip) && buckets.size >= maxBuckets) {
+      for (const [k, list] of buckets) {
+        const active = list.filter((ts) => ts > cutoff);
+        if (active.length === 0) buckets.delete(k);
+        else buckets.set(k, active);
+      }
+      while (buckets.size >= maxBuckets) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        buckets.delete(oldestKey);
+      }
+    }
     const prev = (buckets.get(ip) ?? []).filter((ts) => ts > cutoff);
 
     if (prev.length >= limit) {

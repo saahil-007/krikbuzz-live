@@ -7,6 +7,7 @@ import {
   type MatchConfig,
 } from '../../../../packages/engine/src/index.ts';
 import { detectMilestones } from './milestones.ts';
+import { sanitizeReturnTo } from './navigation.ts';
 
 function makeConfig(maxOvers = 2): MatchConfig {
   return {
@@ -245,4 +246,41 @@ test('detectMilestones emits wicket, bowler 3-fer haul, and innings end strictly
     }
   }
   assert.equal(inningsEndCount, 1);
+});
+
+test('detectMilestones ignores non-runout wickets on free hits and sanitizeReturnTo blocks unsafe targets', () => {
+  let state = createInitialMatchState(makeConfig(2), 1);
+  const nb = makeBall({
+    over: 1,
+    ballInOver: 0,
+    legal: false,
+    extraType: 'noball',
+    extraRuns: 1,
+    runsBat: 0,
+    batter: state.innings1.striker,
+    nonStriker: state.innings1.nonStriker,
+    bowler: state.innings1.currentBowler,
+  });
+  state = applyBall(state, nb);
+  assert.equal(state.innings1.freeHit, true);
+
+  // Caught off a free hit should NOT dismiss batter or fire a wicket milestone
+  const fhCatch = makeBall({
+    over: 1,
+    ballInOver: 1,
+    batter: state.innings1.striker,
+    nonStriker: state.innings1.nonStriker,
+    bowler: state.innings1.currentBowler,
+    wicket: { type: 'caught', batter: state.innings1.striker, fielder: 'Opp A' },
+  });
+  const afterCatch = applyBall(state, fhCatch);
+  assert.equal(afterCatch.innings1.wickets, 0);
+  const hits = detectMilestones(state, afterCatch, fhCatch);
+  assert.equal(hits.some((h) => h.kind === 'wicket'), false);
+
+  assert.equal(sanitizeReturnTo('/m/demo?tab=card'), '/m/demo?tab=card');
+  assert.equal(sanitizeReturnTo('//evil.com'), '/m/demo');
+  assert.equal(sanitizeReturnTo('/\\evil.com'), '/m/demo');
+  assert.equal(sanitizeReturnTo('https://evil.com/phish'), '/m/demo');
+  assert.equal(sanitizeReturnTo(null), '/m/demo');
 });

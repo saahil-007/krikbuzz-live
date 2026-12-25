@@ -110,6 +110,24 @@ export function Matches({ user, token = null, onNavigate, onLogout }: MatchesPro
 
   useEffect(() => {
     void loadData(false);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadData(true);
+      }
+    }, 10_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadData(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [loadData]);
 
   const handlePlayLive = async (replay: HistoricMatchSummary) => {

@@ -1,4 +1,10 @@
-import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import express, {
+  type ErrorRequestHandler,
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
 import { HealthResponseSchema } from '../../../packages/contract/src/index.ts';
 import type { AiTextClient } from './ai/client.ts';
 import type { MessageBus } from './bus/index.ts';
@@ -16,6 +22,7 @@ export interface CreateApiAppOptions {
   authRateLimitMax?: number;
   chatModerator?: ChatModerator;
   chatLimiter?: UserSlidingWindowLimiter;
+  askLimiter?: UserSlidingWindowLimiter;
   aiClient?: AiTextClient;
   corsOrigins?: string[];
   onActivity?: () => void;
@@ -71,6 +78,7 @@ export function createApiApp(opts: CreateApiAppOptions = {}): Express {
         jwtSecret: opts.jwtSecret,
         chatModerator: opts.chatModerator,
         chatLimiter: opts.chatLimiter,
+        askLimiter: opts.askLimiter,
         aiClient: opts.aiClient,
         onActivity: opts.onActivity,
       }),
@@ -81,6 +89,26 @@ export function createApiApp(opts: CreateApiAppOptions = {}): Express {
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Not found' });
   });
+
+  // Global API error middleware catches malformed JSON payloads and async rejections cleanly.
+  const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const syntaxErr = err as { type?: string; status?: number };
+    if (syntaxErr?.type === 'entity.parse.failed' || syntaxErr?.status === 400) {
+      res.status(400).json({ error: 'Invalid JSON request body' });
+      return;
+    }
+    if (req.path.startsWith('/api')) {
+      console.error('[api] unhandled error:', err);
+      res.status(500).json({ error: 'Internal server error' });
+      return;
+    }
+    next(err);
+  };
+  app.use(errorHandler);
 
   return app;
 }

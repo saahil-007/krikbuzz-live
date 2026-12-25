@@ -145,10 +145,22 @@ function matchesBlockedLocal(forms: ReturnType<typeof normalizeModerationText>):
 
 export class ChatModerator {
   private readonly cache = new Map<string, ModerationVerdict>();
+  private readonly maxCacheEntries: number;
   private readonly llmClassifier?: LlmModerationClassifier;
 
-  constructor(llmClassifier?: LlmModerationClassifier) {
+  constructor(llmClassifier?: LlmModerationClassifier, maxCacheEntries = 2000) {
     this.llmClassifier = llmClassifier;
+    this.maxCacheEntries = maxCacheEntries;
+  }
+
+  private remember(hash: string, verdict: ModerationVerdict): void {
+    if (this.cache.has(hash)) {
+      this.cache.delete(hash);
+    } else if (this.cache.size >= this.maxCacheEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
+    this.cache.set(hash, verdict);
   }
 
   async moderate(text: string): Promise<ModerationVerdict> {
@@ -167,7 +179,7 @@ export class ChatModerator {
         flags: ['blocked_local'],
         reason: 'Not posted: that reads as abuse. Edit and try again.',
       };
-      this.cache.set(forms.hash, verdict);
+      this.remember(forms.hash, verdict);
       return verdict;
     }
 
@@ -183,7 +195,7 @@ export class ChatModerator {
                 reason: 'Not posted: that reads as abuse. Edit and try again.',
               }
             : { allowed: true, flags: [] };
-          this.cache.set(forms.hash, verdict);
+          this.remember(forms.hash, verdict);
           return verdict;
         }
       } catch {
@@ -195,7 +207,7 @@ export class ChatModerator {
       allowed: true,
       flags: ['unreviewed'],
     };
-    this.cache.set(forms.hash, fallback);
+    this.remember(forms.hash, fallback);
     return fallback;
   }
 }
@@ -204,10 +216,28 @@ export class UserSlidingWindowLimiter {
   private readonly hits = new Map<string, number[]>();
   private readonly limit: number;
   private readonly windowMs: number;
+  private readonly maxKeys: number;
 
-  constructor(limit = 5, windowMs = 10_000) {
+  constructor(limit = 5, windowMs = 10_000, maxKeys = 5000) {
     this.limit = limit;
     this.windowMs = windowMs;
+    this.maxKeys = maxKeys;
+  }
+
+  private pruneExpired(cutoff: number): void {
+    for (const [key, timestamps] of this.hits) {
+      const active = timestamps.filter((ts) => ts > cutoff);
+      if (active.length === 0) {
+        this.hits.delete(key);
+      } else {
+        this.hits.set(key, active);
+      }
+    }
+    while (this.hits.size >= this.maxKeys) {
+      const oldestKey = this.hits.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.hits.delete(oldestKey);
+    }
   }
 
   /**
@@ -216,6 +246,9 @@ export class UserSlidingWindowLimiter {
    */
   checkAndRecord(userId: string, now = Date.now()): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
     const cutoff = now - this.windowMs;
+    if (!this.hits.has(userId) && this.hits.size >= this.maxKeys) {
+      this.pruneExpired(cutoff);
+    }
     const recent = (this.hits.get(userId) ?? []).filter((ts) => ts > cutoff);
 
     if (recent.length >= this.limit) {

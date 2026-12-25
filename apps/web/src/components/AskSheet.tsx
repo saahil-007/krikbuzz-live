@@ -103,6 +103,7 @@ export function AskSheet({
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const nextIdRef = useRef(1);
   const voiceSupported = Boolean(getSpeechRecognitionCtor());
 
@@ -112,11 +113,16 @@ export function AskSheet({
       setListening(false);
       return;
     }
+    setError(null);
+    const focusTimer = window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 0);
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener('keydown', handleKey);
       recognitionRef.current?.stop();
       setListening(false);
@@ -356,6 +362,7 @@ export function AskSheet({
             Ask a question about this match
           </label>
           <input
+            ref={inputRef}
             id="ask-input"
             type="text"
             value={question}

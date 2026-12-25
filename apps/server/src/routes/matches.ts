@@ -31,6 +31,7 @@ import {
   getReplayBySourceId,
   listHistoricSummaries,
 } from '../simulator/matches.ts';
+import { asyncHandler } from './async.ts';
 
 const SinceQuerySchema = z.object({
   since: z.coerce.number().int().nonnegative().optional().default(0),
@@ -85,6 +86,7 @@ export interface MatchesRouterOptions {
   jwtSecret?: string;
   chatModerator?: ChatModerator;
   chatLimiter?: UserSlidingWindowLimiter;
+  askLimiter?: UserSlidingWindowLimiter;
   aiClient?: AiTextClient;
   onActivity?: () => void;
 }
@@ -93,20 +95,24 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
   const { store, simulator, bus, jwtSecret, aiClient, onActivity } = opts;
   const moderator = opts.chatModerator ?? new ChatModerator();
   const chatLimiter = opts.chatLimiter ?? new UserSlidingWindowLimiter(5, 10_000);
+  const askLimiter = opts.askLimiter ?? new UserSlidingWindowLimiter(20, 60_000);
   const router = Router();
 
-  router.get('/matches', async (_req: Request, res: Response) => {
-    onActivity?.();
-    const list = await store.listMatches();
-    const matches = await Promise.all(
-      list.map(async (m) => {
-        const cycleBalls = await store.getCycleBalls(m.id, m.cycle);
-        const state = foldBalls(m.config, cycleBalls, m.cycle);
-        return buildSummary(m, state);
-      }),
-    );
-    res.status(200).json(MatchesResponseSchema.parse({ matches }));
-  });
+  router.get(
+    '/matches',
+    asyncHandler(async (_req: Request, res: Response) => {
+      onActivity?.();
+      const list = await store.listMatches();
+      const matches = await Promise.all(
+        list.map(async (m) => {
+          const cycleBalls = await store.getCycleBalls(m.id, m.cycle);
+          const state = foldBalls(m.config, cycleBalls, m.cycle);
+          return buildSummary(m, state);
+        }),
+      );
+      res.status(200).json(MatchesResponseSchema.parse({ matches }));
+    }),
+  );
 
   router.get('/replays', (_req: Request, res: Response) => {
     onActivity?.();
@@ -125,60 +131,66 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
     res.status(200).json(buildReplayArchivePayload(replay));
   });
 
-  router.get('/matches/:id', async (req: Request, res: Response) => {
-    onActivity?.();
-    const matchId = String(req.params.id);
-    const match = await store.getMatch(matchId);
-    if (!match) {
-      res.status(404).json({ error: 'Match not found' });
-      return;
-    }
+  router.get(
+    '/matches/:id',
+    asyncHandler(async (req: Request, res: Response) => {
+      onActivity?.();
+      const matchId = String(req.params.id);
+      const match = await store.getMatch(matchId);
+      if (!match) {
+        res.status(404).json({ error: 'Match not found' });
+        return;
+      }
 
-    const cycleBalls = await store.getCycleBalls(match.id, match.cycle);
-    const state = foldBalls(match.config, cycleBalls, match.cycle);
-    const summary = buildSummary(match, state);
+      const cycleBalls = await store.getCycleBalls(match.id, match.cycle);
+      const state = foldBalls(match.config, cycleBalls, match.cycle);
+      const summary = buildSummary(match, state);
 
-    res.status(200).json({
-      match: summary,
-      state: {
-        matchId: state.matchId,
-        title: state.title,
-        cycle: state.cycle,
-        latestSeq: summary.latestSeq,
-        config: match.config,
-        currentInnings: state.currentInnings,
-        innings1: state.innings1,
-        innings2: state.innings2,
-        completed: state.completed,
-        resultText: state.resultText,
-        recentBalls: cycleBalls.slice(-36),
-      },
-    });
-  });
+      res.status(200).json({
+        match: summary,
+        state: {
+          matchId: state.matchId,
+          title: state.title,
+          cycle: state.cycle,
+          latestSeq: summary.latestSeq,
+          config: match.config,
+          currentInnings: state.currentInnings,
+          innings1: state.innings1,
+          innings2: state.innings2,
+          completed: state.completed,
+          resultText: state.resultText,
+          recentBalls: cycleBalls.slice(-36),
+        },
+      });
+    }),
+  );
 
-  router.get('/matches/:id/balls', async (req: Request, res: Response) => {
-    onActivity?.();
-    const matchId = String(req.params.id);
-    const match = await store.getMatch(matchId);
-    if (!match) {
-      res.status(404).json({ error: 'Match not found' });
-      return;
-    }
+  router.get(
+    '/matches/:id/balls',
+    asyncHandler(async (req: Request, res: Response) => {
+      onActivity?.();
+      const matchId = String(req.params.id);
+      const match = await store.getMatch(matchId);
+      if (!match) {
+        res.status(404).json({ error: 'Match not found' });
+        return;
+      }
 
-    const parsed = SinceQuerySchema.safeParse({ since: req.query.since });
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid since query parameter' });
-      return;
-    }
+      const parsed = SinceQuerySchema.safeParse({ since: req.query.since });
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid since query parameter' });
+        return;
+      }
 
-    const balls = await store.getBallsSince(matchId, parsed.data.since);
-    res.status(200).json(BallsResponseSchema.parse({ balls }));
-  });
+      const balls = await store.getBallsSince(matchId, parsed.data.since);
+      res.status(200).json(BallsResponseSchema.parse({ balls }));
+    }),
+  );
 
   router.get(
     '/matches/:id/leaderboard',
     ...(jwtSecret ? [optionalAuth(jwtSecret)] : []),
-    async (req: Request, res: Response) => {
+    asyncHandler(async (req: Request, res: Response) => {
       onActivity?.();
       const matchId = String(req.params.id);
       const match = await store.getMatch(matchId);
@@ -189,27 +201,30 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
 
       const leaderboard = await store.getLeaderboard(matchId, match.cycle, req.user?.id ?? null);
       res.status(200).json(LeaderboardResponseSchema.parse(leaderboard));
-    },
+    }),
   );
 
-  router.get('/matches/:id/chat', async (req: Request, res: Response) => {
-    onActivity?.();
-    const matchId = String(req.params.id);
-    const match = await store.getMatch(matchId);
-    if (!match) {
-      res.status(404).json({ error: 'Match not found' });
-      return;
-    }
+  router.get(
+    '/matches/:id/chat',
+    asyncHandler(async (req: Request, res: Response) => {
+      onActivity?.();
+      const matchId = String(req.params.id);
+      const match = await store.getMatch(matchId);
+      if (!match) {
+        res.status(404).json({ error: 'Match not found' });
+        return;
+      }
 
-    const messages = await store.listChatMessages(matchId, 50);
-    res.status(200).json(ChatHistoryResponseSchema.parse({ messages }));
-  });
+      const messages = await store.listChatMessages(matchId, 50);
+      res.status(200).json(ChatHistoryResponseSchema.parse({ messages }));
+    }),
+  );
 
   if (jwtSecret) {
     router.get(
       '/matches/:id/predictions',
       optionalAuth(jwtSecret),
-      async (req: Request, res: Response) => {
+      asyncHandler(async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
         const match = await store.getMatch(matchId);
@@ -227,13 +242,13 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
           match.cycle + 1,
         ]);
         res.status(200).json({ predictions });
-      },
+      }),
     );
 
     router.post(
       '/matches/:id/predictions',
       requireAuth(jwtSecret),
-      async (req: Request, res: Response) => {
+      asyncHandler(async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
         const parsed = PredictionRequestSchema.safeParse(req.body ?? {});
@@ -305,13 +320,13 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
         }
 
         res.status(201).json(PredictionRecordSchema.parse(outcome.record));
-      },
+      }),
     );
 
     router.post(
       '/matches/:id/chat',
       requireAuth(jwtSecret),
-      async (req: Request, res: Response) => {
+      asyncHandler(async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
         const match = await store.getMatch(matchId);
@@ -367,18 +382,29 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
         await bus?.publish(matchId, wsMsg);
 
         res.status(201).json(ChatMessageSchema.parse(saved));
-      },
+      }),
     );
 
     router.post(
       '/matches/:id/ask',
       requireAuth(jwtSecret),
-      async (req: Request, res: Response) => {
+      asyncHandler(async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
         const parsed = AskRequestSchema.safeParse(req.body ?? {});
         if (!parsed.success) {
           res.status(400).json({ error: 'Question must be between 1 and 280 characters.' });
+          return;
+        }
+
+        const user = req.user!;
+        const rate = askLimiter.checkAndRecord(user.id);
+        if (!rate.allowed) {
+          res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+          res.status(429).json({
+            error: `Too many questions right now. Try again in ${rate.retryAfterSeconds} s.`,
+            retryAfterSeconds: rate.retryAfterSeconds,
+          });
           return;
         }
 
@@ -405,7 +431,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
         const state = foldBalls(match.config, cycleBalls, match.cycle);
         const answer = await askTheMatch(parsed.data.question, state, cycleBalls, aiClient);
         res.status(200).json(AskResponseSchema.parse(answer));
-      },
+      }),
     );
 
     router.get(
@@ -425,7 +451,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
       '/matches/:id/simulate',
       requireAuth(jwtSecret),
       requireRole('admin'),
-      async (req: Request, res: Response) => {
+      asyncHandler(async (req: Request, res: Response) => {
         const matchId = String(req.params.id);
         if (!simulator || matchId !== 'demo') {
           res.status(404).json({ error: 'Match simulator not found' });
@@ -499,7 +525,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
 
         const ball = await simulator.step(false);
         res.status(200).json({ ok: true, action, paused: simulator.isPaused(), ball, status: simulator.getStatus() });
-      },
+      }),
     );
   }
 

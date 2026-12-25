@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { User } from '../../../../packages/contract/src/index.ts';
 import { TopNav } from '../components/TopNav.tsx';
+import { sanitizeReturnTo } from '../lib/navigation.ts';
 
 interface AuthPagesProps {
   mode: 'login' | 'signup';
@@ -14,14 +15,10 @@ interface AuthPagesProps {
 function getSafeReturnTo(): string {
   try {
     const params = new URLSearchParams(window.location.search);
-    const raw = params.get('returnTo');
-    if (raw && raw.startsWith('/') && !raw.startsWith('//')) {
-      return raw;
-    }
+    return sanitizeReturnTo(params.get('returnTo'));
   } catch {
-    // ignore
+    return '/m/demo';
   }
-  return '/m/demo';
 }
 
 export function AuthPages({

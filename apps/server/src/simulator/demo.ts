@@ -280,7 +280,7 @@ export class DemoSimulator {
         await this.startNextCycle();
       }
       let last: BallEvent | null = null;
-      for (let i = 0; i < 160; i++) {
+      for (let i = 0; i < 180; i++) {
         last = await this.stepLocked(false, { skipBreak: true, silentBackground: true });
         if (this.state.currentInnings === 2) {
           break;
@@ -352,6 +352,9 @@ export class DemoSimulator {
 
     this.state = applyBall(this.state, committed);
     this.stepCount += 1;
+    if (committed.innings === 2 || opts?.skipBreak) {
+      this.inningsBreakUntil = 0;
+    }
 
     // PRD Rule 3: Never await an LLM on the ball path.
     await this.bus.publish(this.matchId, committed);

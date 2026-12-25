@@ -197,6 +197,25 @@ const HERO_CSS = `
 .kbz .nav-link:hover {
   text-decoration: underline;
 }
+.kbz .user-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.kbz .user-name {
+  padding: 0;
+}
+.kbz .signout-btn {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0 12px;
+  cursor: pointer;
+  color: var(--chalk);
+}
+.kbz .signout-btn:hover {
+  border-color: var(--chalk);
+}
 .kbz .hero-copy {
   position: relative;
   z-index: 8;
@@ -832,22 +851,61 @@ export function CricketCrowdHero({
     let raf = 0;
     let last = performance.now();
     let now = 0;
+    let isIntersecting = true;
+    let isVisible = typeof document !== 'undefined' ? !document.hidden : true;
+
+    const loop = (ms: number) => {
+      raf = 0;
+      if (!isIntersecting || !isVisible) return;
+      const dt = Math.min(0.25, Math.max(0, (ms - last) / 1000));
+      last = ms;
+      now += dt;
+      tick(now, dt);
+      raf = requestAnimationFrame(loop);
+    };
+
+    const syncLoop = () => {
+      if (still) return;
+      if (isIntersecting && isVisible) {
+        if (!raf) {
+          last = performance.now();
+          raf = requestAnimationFrame(loop);
+        }
+      } else if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+
+    const onVisibility = () => {
+      isVisible = !document.hidden;
+      syncLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        ([entry]) => {
+          isIntersecting = entry ? entry.isIntersecting : true;
+          syncLoop();
+        },
+        { threshold: 0.05 },
+      );
+      io.observe(root);
+    }
+
     if (still) {
       tick(0.6, 0);
       tick(4.3, 0);
     } else {
-      const loop = (ms: number) => {
-        const dt = Math.min(0.25, Math.max(0, (ms - last) / 1000));
-        last = ms;
-        now += dt;
-        tick(now, dt);
-        raf = requestAnimationFrame(loop);
-      };
-      raf = requestAnimationFrame(loop);
+      syncLoop();
     }
 
     return () => {
-      cancelAnimationFrame(raf);
+      if (raf) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibility);
+      io?.disconnect();
       ro.disconnect();
       S.forEach((s) => s.tip.remove());
       crowd.innerHTML = '';
@@ -873,23 +931,9 @@ export function CricketCrowdHero({
             Matches
           </a>
           {user ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <span className="signin" style={{ padding: 0 }}>
-                {user.name}
-              </span>
-              <button
-                type="button"
-                onClick={onLogout}
-                className="signin"
-                style={{
-                  background: 'transparent',
-                  border: '1px solid var(--line)',
-                  borderRadius: '3px',
-                  padding: '0 12px',
-                  cursor: 'pointer',
-                  color: 'var(--chalk)',
-                }}
-              >
+            <div className="user-box">
+              <span className="signin user-name">{user.name}</span>
+              <button type="button" onClick={onLogout} className="signin signout-btn">
                 Sign out
               </button>
             </div>

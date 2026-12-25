@@ -24,8 +24,8 @@ export function detectMilestones(
 
   const prefix = `${nextState.cycle}:${ball.innings}`;
 
-  // 1. Wicket
-  if (ball.wicket) {
+  // 1. Wicket (only when innings wickets actually increased, guarding free-hit non-dismissals)
+  if (ball.wicket && nextInn.wickets > (prevInn?.wickets ?? 0)) {
     const outBatter = nextInn.batters[ball.wicket.batter];
     const runsText = outBatter ? ` (${outBatter.runs} off ${outBatter.balls}b)` : '';
     events.push({

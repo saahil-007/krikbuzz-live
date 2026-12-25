@@ -78,6 +78,9 @@ export class PgMatchStore implements MatchStore {
 
   constructor(databaseUrl: string) {
     this.pool = new Pool({ connectionString: databaseUrl, max: 10 });
+    this.pool.on('error', (err) => {
+      console.error('[pg-store] idle client error:', err.message);
+    });
     this.db = drizzle(this.pool, { schema });
   }
 
@@ -174,6 +177,12 @@ export class PgMatchStore implements MatchStore {
         [SIMULATOR_LOCK_KEY],
       );
       if (res.rows[0]?.acquired) {
+        client.on('error', (err) => {
+          console.error('[pg-store] advisory lock client error:', err.message);
+          if (this.lockClient === client) {
+            this.lockClient = null;
+          }
+        });
         this.lockClient = client;
         return true;
       }
