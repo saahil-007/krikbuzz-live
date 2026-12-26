@@ -10,6 +10,7 @@ import { createApiApp } from './app.ts';
 import { TokenRevocationStore } from './auth/service.ts';
 import { InMemoryBus, type RedisCommandClient } from './bus/index.ts';
 import { MemoryMatchStore } from './db/index.ts';
+import { isPgUniqueViolation } from './db/pg-store.ts';
 import { ChatModerator, UserSlidingWindowLimiter } from './moderation/index.ts';
 import { DemoSimulator } from './simulator/demo.ts';
 import { buildReplayArchivePayload, HISTORIC_REPLAYS } from './simulator/matches.ts';
@@ -860,6 +861,11 @@ test('Security boundaries: forged/alg-none JWT, oversized 413 JSON, role isolati
         reject(new Error('Expected 403 for disallowed WS origin'));
       });
     });
+
+    // 6. Drizzle-wrapped Postgres 23505 unique constraint error detection
+    assert.equal(isPgUniqueViolation({ code: '23505' }), true);
+    assert.equal(isPgUniqueViolation({ cause: { code: '23505' } }), true);
+    assert.equal(isPgUniqueViolation({ cause: { code: '22P02' } }), false);
   } finally {
     await sim.stop();
     await wsHub.close();

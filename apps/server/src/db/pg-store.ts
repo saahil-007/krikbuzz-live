@@ -30,6 +30,12 @@ import type {
 
 const SIMULATOR_LOCK_KEY = 74202601;
 
+export function isPgUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: string; cause?: { code?: string } };
+  return e.code === '23505' || e.cause?.code === '23505';
+}
+
 function toBallEvent(
   row: typeof schema.balls.$inferSelect,
   commentaryText: string | null = null,
@@ -275,7 +281,7 @@ export class PgMatchStore implements MatchStore {
         createdAt: r.createdAt.toISOString(),
       };
     } catch (err) {
-      if ((err as { code?: string }).code === '23505') {
+      if (isPgUniqueViolation(err)) {
         throw new Error('EMAIL_EXISTS');
       }
       throw err;
@@ -627,7 +633,7 @@ export class PgMatchStore implements MatchStore {
         .returning();
       return toPredictionRecord(inserted[0]);
     } catch (err) {
-      if ((err as { code?: string }).code === '23505') {
+      if (isPgUniqueViolation(err)) {
         throw new Error('PREDICTION_DUPLICATE');
       }
       throw err;
