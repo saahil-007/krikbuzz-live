@@ -43,6 +43,10 @@ export function createApiApp(opts: CreateApiAppOptions = {}): Express {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self)');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
 
     const origin = req.headers.origin;
     if (origin && allowedOrigins.has(origin.replace(/\/+$/, ''))) {
@@ -107,6 +111,10 @@ export function createApiApp(opts: CreateApiAppOptions = {}): Express {
       return;
     }
     const syntaxErr = err as { type?: string; status?: number };
+    if (syntaxErr?.type === 'entity.too.large' || syntaxErr?.status === 413) {
+      res.status(413).json({ error: 'Request body too large' });
+      return;
+    }
     if (syntaxErr?.type === 'entity.parse.failed' || syntaxErr?.status === 400) {
       res.status(400).json({ error: 'Invalid JSON request body' });
       return;

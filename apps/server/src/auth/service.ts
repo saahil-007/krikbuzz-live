@@ -117,13 +117,13 @@ export function signAuthToken(user: User, secret: string): string {
       jti: crypto.randomUUID(),
     },
     secret,
-    { expiresIn: JWT_EXPIRY },
+    { algorithm: 'HS256', expiresIn: JWT_EXPIRY },
   );
 }
 
 export function verifyAuthTokenDetails(token: string, secret: string): VerifiedTokenDetails | null {
   try {
-    const decoded = jwt.verify(token, secret);
+    const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
     if (!decoded || typeof decoded !== 'object') return null;
     const obj = decoded as {
       sub?: unknown;

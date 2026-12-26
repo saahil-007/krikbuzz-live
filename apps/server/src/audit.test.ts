@@ -718,4 +718,156 @@ test('JWT logout revokes tokens immediately and Redis client shares rate limits 
   }
 });
 
+test('Security boundaries: forged/alg-none JWT, oversized 413 JSON, role isolation, CORS, WS origin, and headers', async () => {
+  const store = new MemoryMatchStore();
+  const bus = new InMemoryBus();
+  await store.init();
+  const sim = new DemoSimulator(store, bus, { intervalMs: 60_000, inningsBreakMs: 0 });
+  await sim.init();
+
+  const jwtSecret = 'security-test-secret-over-16';
+  const app = createApiApp({
+    store,
+    simulator: sim,
+    bus,
+    jwtSecret,
+    authRateLimitMax: 200,
+    corsOrigins: ['https://app.example.com'],
+  });
+  const server = http.createServer(app);
+  const wsHub = new WsHub(store, bus, { allowedOrigins: ['https://app.example.com'] });
+  wsHub.attachToServer(server);
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const wsUrl = `ws://127.0.0.1:${addr.port}/ws?matchId=demo&since=0`;
+
+  try {
+    // 1. Security headers + CORS allowlist check
+    const allowedRes = await fetch(`${baseUrl}/api/health`, {
+      headers: {
+        Origin: 'https://app.example.com',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    assert.equal(allowedRes.status, 200);
+    assert.equal(allowedRes.headers.get('access-control-allow-origin'), 'https://app.example.com');
+    assert.equal(allowedRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(allowedRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.match(allowedRes.headers.get('permissions-policy') ?? '', /microphone=\(self\)/);
+    assert.match(allowedRes.headers.get('strict-transport-security') ?? '', /max-age=31536000/);
+
+    const blockedCors = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://evil.example.net' },
+    });
+    assert.equal(blockedCors.headers.get('access-control-allow-origin'), null);
+
+    // 2. Oversized JSON payload (> 16kb) -> clean 413 JSON response
+    const hugeRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'a@b.com', password: 'x'.repeat(25_000) }),
+    });
+    assert.equal(hugeRes.status, 413);
+    const hugeJson = (await hugeRes.json()) as { error?: string };
+    assert.match(hugeJson.error ?? '', /too large/i);
+
+    // 3. Forged / alg:none JWT rejected with 401
+    const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const algNoneToken = `${b64({ alg: 'none', typ: 'JWT' })}.${b64({
+      sub: 'forged-admin',
+      email: 'forged@example.com',
+      name: 'Forged',
+      role: 'admin',
+    })}.`;
+    const algNoneRes = await fetch(`${baseUrl}/api/admin/simulator`, {
+      headers: { Authorization: `Bearer ${algNoneToken}` },
+    });
+    assert.equal(algNoneRes.status, 401);
+
+    // 4. Fan role blocked from admin simulator (403) & unauthenticated blocked (401)
+    const unauthAdmin = await fetch(`${baseUrl}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'step' }),
+    });
+    assert.equal(unauthAdmin.status, 401);
+
+    const signup = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'secfan@example.com',
+        password: 'password123',
+        name: 'Sec Fan',
+        role: 'admin',
+      }),
+    });
+    assert.equal(signup.status, 201);
+    const { token: fanToken, user: fanUser } = (await signup.json()) as {
+      token: string;
+      user: { role: string };
+    };
+    assert.equal(fanUser.role, 'fan');
+
+    // Tamper signature on valid token
+    const parts = fanToken.split('.');
+    const tamperedToken = `${parts[0]}.${b64({
+      sub: 'secfan',
+      email: 'secfan@example.com',
+      name: 'Sec Fan',
+      role: 'admin',
+    })}.${parts[2]}`;
+    const tamperedRes = await fetch(`${baseUrl}/api/admin/simulator`, {
+      headers: { Authorization: `Bearer ${tamperedToken}` },
+    });
+    assert.equal(tamperedRes.status, 401);
+
+    const fanAdminRes = await fetch(`${baseUrl}/api/matches/demo/simulate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${fanToken}`,
+      },
+      body: JSON.stringify({ action: 'step' }),
+    });
+    assert.equal(fanAdminRes.status, 403);
+
+    // 5. WS upgrade allows same-origin (matching Host) and allowlisted origin, blocks evil origin with 403
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, { headers: { Origin: `http://127.0.0.1:${addr.port}` } });
+      ws.once('open', () => {
+        ws.close();
+        resolve();
+      });
+      ws.once('error', reject);
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, { headers: { Origin: 'https://evil.example.net' } });
+      ws.once('unexpected-response', (_req, res) => {
+        try {
+          assert.equal(res.statusCode, 403);
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      });
+      ws.once('open', () => {
+        ws.close();
+        reject(new Error('Expected 403 for disallowed WS origin'));
+      });
+    });
+  } finally {
+    await sim.stop();
+    await wsHub.close();
+    await bus.close();
+    await store.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+
 

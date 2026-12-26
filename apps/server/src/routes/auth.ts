@@ -17,6 +17,8 @@ import {
 } from '../auth/service.ts';
 import { asyncHandler } from './async.ts';
 
+const DUMMY_BCRYPT_HASH = '$2b$12$C6UzMDM.H6dfI/f/IKxGhu6y6v8S6qF5jG0n8pQ7i3T9zQ4Z1tW1K';
+
 export function createAuthRouter(
   store: MatchStore,
   jwtSecret: string,
@@ -83,6 +85,7 @@ export function createAuthRouter(
       const email = parsed.data.email.trim().toLowerCase();
       const userRecord = await store.findUserByEmail(email);
       if (!userRecord) {
+        await verifyPassword(parsed.data.password, DUMMY_BCRYPT_HASH).catch(() => false);
         res.status(401).json({ error: 'Invalid email or password' });
         return;
       }
