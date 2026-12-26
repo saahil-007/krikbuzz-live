@@ -78,14 +78,14 @@ define(['./workbox-8d0d8005'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "/index.html",
-    "revision": "0.371sd2mkduo"
+    "revision": "0.27ctsap2ceg"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
     allowlist: [/^\/$/],
     denylist: [/^\/api\//, /^\/ws/]
   }));
-  workbox.registerRoute(/\/api\/matches(?:\/[^/]+(?:\/balls)?)?(?:\?.*)?$/i, new workbox.NetworkFirst({
+  workbox.registerRoute(/\/api\/(?:matches|replays)(?:\/[^/]+(?:\/balls)?)?(?:\?.*)?$/i, new workbox.NetworkFirst({
     "cacheName": "krikbuzz-scorecard-cache",
     "networkTimeoutSeconds": 4,
     plugins: [new workbox.ExpirationPlugin({

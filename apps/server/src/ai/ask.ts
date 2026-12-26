@@ -18,7 +18,7 @@ const OFF_TOPIC_EXTERNAL_RE =
   /\b(weather|rain|forecast|humidity|temperature|stock|stocks|crypto|bitcoin|recipe|movie|movies|song|songs|president|prime minister|news|joke|jokes|homework|essay|code|javascript|python)\b/i;
 
 const CRICKET_EXTERNAL_RE =
-  /\b(toss|pitch report|umpire|stadium|crowd|world cup|ipl|yesterday|history|all.?time|career|ranking|rankings)\b/i;
+  /\b(toss|pitch report|umpire|stadium|crowd|world cup|ipl|yesterday|history|all.?time|career|ranking|rankings|ball speed|bowling speed|kmph|kph|mph|longest six|six distance|wagon wheel|pitch map|hawk.?eye|drs|ultra.?edge|snicko|auction|salary)\b/i;
 
 const GREETING_RE =
   /^(hi+|hey+|heya+|hello+|yo+|sup|hola|namaste|howdy|good\s+(morning|afternoon|evening)|what'?s\s+up|whats\s+up|how\s+are\s+you|how\s+r\s+u)(\s+(there|mate|bro|bot|ai|coach|analyst|buddy|krikbuzz))?[\s!?.]*$/i;
@@ -290,7 +290,7 @@ function buildPoliteOffTopicReply(
 
   if (isCricketMeta) {
     return {
-      answer: `I don't have pre-match toss, pitch, or outside tournament records in this ball-by-ball feed — only what's happened out in the middle (${scoreline}). Happy to check scoring trends, top performers, momentum, or win chances right now.`,
+      answer: `I don't have broadcast telemetry, toss, pitch, or outside tournament records in this ball-by-ball feed — only what's happened out in the middle (${scoreline}). Happy to check scoring trends, top performers, momentum, or win chances right now.`,
       intent: 'unsupported',
       asOfOvers: active.overs,
       label: 'Match desk',
@@ -705,7 +705,7 @@ export function answerAskFromState(
       if (!hit) {
         return {
           answer: `I don't have batting stats for "${routerOutput.player}" in this match's recorded balls.`,
-          intent: 'batter_stats',
+          intent: 'unsupported',
           asOfOvers,
         };
       }
@@ -731,7 +731,7 @@ export function answerAskFromState(
       if (!hit) {
         return {
           answer: `I don't have bowling figures for "${routerOutput.player}" in this match's recorded balls.`,
-          intent: 'bowler_stats',
+          intent: 'unsupported',
           asOfOvers,
         };
       }
@@ -876,17 +876,27 @@ export function routeQuestionLocal(question: string, state: EngineMatchState): A
     };
   }
 
-  // Extract over number if mentioned
-  const overMatch =
-    q.match(/\bover\s*(?:#|no\.?)?\s*(\d{1,2})\b/) ??
-    q.match(/\b(\d{1,2})(?:st|nd|rd|th)\s+over\b/);
-  const overNum = overMatch ? Number(overMatch[1]) : null;
-  const over = overNum !== null && overNum >= 1 && overNum <= 20 ? overNum : null;
+  const maxOvers = getMaxOvers(state);
 
-  if (over !== null && /\b(run|runs|score|scored|wicket|went|happen|how many)\b/.test(q)) {
+  // Extract over number if mentioned (e.g. "over 12", "12th over")
+  const overMatch =
+    q.match(/\bover\s*(?:#|no\.?)?\s*(\d{1,3})\b/) ??
+    q.match(/\b(\d{1,3})(?:st|nd|rd|th)\s+over\b/);
+  const overNum = overMatch ? Number(overMatch[1]) : null;
+  if (overNum !== null && (overNum < 1 || overNum > maxOvers)) {
+    return { intent: 'unsupported', player: null, over: null, innings };
+  }
+  const over = overNum !== null && overNum >= 1 && overNum <= maxOvers ? overNum : null;
+
+  if (
+    over !== null &&
+    /\b(run|runs|score|scored|wicket|wickets|went|happen|happened|how many|tell|what|summary|detail|ball|balls|bowl|over)\b/.test(
+      q,
+    )
+  ) {
     return { intent: 'runs_in_over', player: null, over, innings };
   }
-  if (/\b(this over|current over|last over)\b/.test(q) && /\b(run|runs|score|scored|how many)\b/.test(q)) {
+  if (/\b(this over|current over|last over)\b/.test(q) && /\b(run|runs|score|scored|wicket|happen|how many|what)\b/.test(q)) {
     const active = getActiveInnings(state);
     const targetOver = q.includes('last over')
       ? Math.max(1, active.currentOverNumber - 1)
@@ -939,11 +949,25 @@ export function routeQuestionLocal(question: string, state: EngineMatchState): A
     };
   }
 
-  // Unknown player stat lookup pattern (so we refuse honestly instead of falling back to score)
-  const unknownPlayerMatch = q.match(/\b(?:how many runs (?:did|has)|stats for|figures for)\s+([a-z][a-z\s.]{1,30})/i);
+  // Unknown player stat lookup pattern (so we refuse honestly instead of falling back to score/momentum)
+  const unknownPlayerMatch =
+    q.match(/\b(?:how many runs (?:did|has)|what did|stats for|figures for)\s+([a-z][a-z\s.]{1,30})/i) ??
+    q.match(/\b(?:how did|did)\s+([a-z][a-z\s.]{1,30}?)\s+(?:bat|bowl|play|score|do|perform)\b/i);
   if (unknownPlayerMatch) {
-    const rawName = unknownPlayerMatch[1].replace(/\b(score|scored|have|has|in|this|match|today|take|took)\b/gi, '').trim();
-    if (rawName.length >= 2) {
+    const rawName = unknownPlayerMatch[1]
+      .replace(/\b(score|scored|have|has|in|this|match|today|take|took|bat|bowl|play|do|perform)\b/gi, '')
+      .trim();
+    const teamTokens = new Set([
+      state.innings1.battingTeam.name.toLowerCase(),
+      state.innings1.battingTeam.shortName.toLowerCase(),
+      state.innings1.bowlingTeam.name.toLowerCase(),
+      state.innings1.bowlingTeam.shortName.toLowerCase(),
+    ]);
+    if (
+      rawName.length >= 2 &&
+      !teamTokens.has(rawName.toLowerCase()) &&
+      !/^(they|he|she|we|india|pakistan|england|australia|south africa|team|everyone)$/i.test(rawName)
+    ) {
       return {
         intent: /\bwicket|bowl|figure/.test(q) ? 'bowler_stats' : 'batter_stats',
         player: rawName,
@@ -970,6 +994,56 @@ export function routeQuestionLocal(question: string, state: EngineMatchState): A
   return { intent: 'unsupported', player: null, over: null, innings };
 }
 
+function addNumberTokensFromText(target: Set<string>, text: string): void {
+  const matches = text.match(/\b\d+(?:\.\d+)?\b/g);
+  if (!matches) return;
+  for (const token of matches) {
+    target.add(token);
+    if (token.includes('.')) {
+      const [whole, frac] = token.split('.');
+      if (whole) target.add(whole);
+      if (frac) target.add(frac);
+    }
+    const n = Number(token);
+    if (Number.isFinite(n)) {
+      target.add(String(n));
+    }
+  }
+}
+
+export function hasOnlyGroundedNumbers(
+  reply: string,
+  state: EngineMatchState,
+  snapshot: unknown,
+): boolean {
+  const allowed = new Set<string>(['0', '1', '2', '3', '4', '6']);
+  addNumberTokensFromText(allowed, JSON.stringify(snapshot));
+  addNumberTokensFromText(
+    allowed,
+    JSON.stringify({
+      maxOvers: getMaxOvers(state),
+      innings1: state.innings1,
+      innings2: state.innings2,
+    }),
+  );
+
+  const inn2 = state.innings2;
+  if (inn2 && inn2.target !== null) {
+    allowed.add(String(Math.max(0, inn2.target - inn2.runs)));
+    allowed.add(String(Math.max(0, getMaxOvers(state) * 6 - inn2.legalBalls)));
+  }
+
+  const replyNumbers = reply.match(/\b\d+(?:\.\d+)?\b/g);
+  if (!replyNumbers) return true;
+  for (const num of replyNumbers) {
+    const normalized = Number.isFinite(Number(num)) ? String(Number(num)) : num;
+    if (!allowed.has(num) && !allowed.has(normalized)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function askTheMatch(
   question: string,
   state: EngineMatchState,
@@ -994,7 +1068,24 @@ export async function askTheMatch(
     return computeWinAssessment(state, cycleBalls);
   }
 
-  // 4. Deterministic stat fast path (scores, player stats, rates, overs, wickets, extras, partnerships)
+  // 4. Out-of-range over numbers (e.g. "over 25") — refuse explicitly without guessing
+  const maxOvers = getMaxOvers(state);
+  const rawOverCheck =
+    trimmed.toLowerCase().match(/\bover\s*(?:#|no\.?)?\s*(\d{1,3})\b/) ??
+    trimmed.toLowerCase().match(/\b(\d{1,3})(?:st|nd|rd|th)\s+over\b/);
+  if (rawOverCheck) {
+    const overNum = Number(rawOverCheck[1]);
+    if (overNum < 1 || overNum > maxOvers) {
+      return {
+        answer: `This is a ${maxOvers}-over T20 match (overs 1 to ${maxOvers}), so there is no over ${overNum}.`,
+        intent: 'unsupported',
+        asOfOvers: getActiveInnings(state).overs,
+        label: 'Match desk',
+      };
+    }
+  }
+
+  // 5. Deterministic stat fast path (scores, player stats, rates, overs, wickets, extras, partnerships)
   const isPureMomentum = MOMENTUM_RE.test(trimmed);
   if (!isPureMomentum) {
     const localRoute = routeQuestionLocal(trimmed, state);
@@ -1003,8 +1094,8 @@ export async function askTheMatch(
     }
   }
 
-  // 5. Polite cricket-adjacent metadata (toss, pitch report, umpires, tournament history)
-  if (CRICKET_EXTERNAL_RE.test(trimmed) && !aiClient?.hasProvider()) {
+  // 6. Polite cricket-adjacent / unrecorded telemetry metadata (ball speed, toss, pitch report, umpires)
+  if (CRICKET_EXTERNAL_RE.test(trimmed)) {
     return buildPoliteOffTopicReply(trimmed, state);
   }
 
@@ -1022,7 +1113,11 @@ export async function askTheMatch(
       maxChars: 520,
     });
 
-    if (analystReply && analystReply.trim().length > 0) {
+    if (
+      analystReply &&
+      analystReply.trim().length > 0 &&
+      hasOnlyGroundedNumbers(analystReply, state, snapshot)
+    ) {
       return {
         answer: analystReply.trim(),
         intent: state.currentInnings === 2 && !state.completed ? 'required_rate' : 'score',

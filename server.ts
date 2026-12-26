@@ -5,11 +5,15 @@ import path from 'node:path';
 import express from 'express';
 import { createAiClient, createLlmModerationClassifier } from './apps/server/src/ai/client.ts';
 import { createApiApp } from './apps/server/src/app.ts';
-import { hashPassword, resolveJwtSecret } from './apps/server/src/auth/service.ts';
-import { createMessageBus } from './apps/server/src/bus/index.ts';
+import {
+  TokenRevocationStore,
+  hashPassword,
+  resolveJwtSecret,
+} from './apps/server/src/auth/service.ts';
+import { createMessageBus, createRedisCommandClient } from './apps/server/src/bus/index.ts';
 import { loadConfig } from './apps/server/src/config.ts';
 import { createStore } from './apps/server/src/db/index.ts';
-import { ChatModerator } from './apps/server/src/moderation/index.ts';
+import { ChatModerator, UserSlidingWindowLimiter } from './apps/server/src/moderation/index.ts';
 import { DemoSimulator } from './apps/server/src/simulator/demo.ts';
 import { WsHub } from './apps/server/src/ws/hub.ts';
 
@@ -17,8 +21,18 @@ const config = loadConfig();
 const jwtSecret = resolveJwtSecret(config);
 const store = createStore(config.DATABASE_URL);
 const bus = createMessageBus(config.REDIS_URL);
+const redisCmd = createRedisCommandClient(config.REDIS_URL);
+const revokedTokens = new TokenRevocationStore(redisCmd);
 const aiClient = createAiClient(config);
-const chatModerator = new ChatModerator(createLlmModerationClassifier(aiClient));
+const chatModerator = new ChatModerator(createLlmModerationClassifier(aiClient), 500, redisCmd);
+const chatLimiter = new UserSlidingWindowLimiter(5, 10_000, 10_000, {
+  redisClient: redisCmd,
+  keyPrefix: 'krikbuzz:rl:chat:',
+});
+const askLimiter = new UserSlidingWindowLimiter(20, 60_000, 10_000, {
+  redisClient: redisCmd,
+  keyPrefix: 'krikbuzz:rl:ask:',
+});
 const simulator = new DemoSimulator(store, bus, {
   intervalMs: 2500,
   idlePauseEnabled: config.DEMO_IDLE_PAUSE,
@@ -30,7 +44,11 @@ const app = createApiApp({
   simulator,
   bus,
   jwtSecret,
+  revokedTokens,
+  redisClient: redisCmd,
   chatModerator,
+  chatLimiter,
+  askLimiter,
   aiClient,
   corsOrigins: config.CORS_ORIGINS,
   onActivity: () => simulator.noteActivity(),
@@ -99,6 +117,7 @@ const shutdown = async () => {
   await simulator.stop();
   await wsHub.close();
   await bus.close();
+  await redisCmd?.quit();
   await store.close();
   server.close();
 };

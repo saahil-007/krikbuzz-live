@@ -407,3 +407,26 @@ test('DESIGN.md §7 BallMark descriptors and spoken labels', () => {
   assert.equal(wkt.kind, 'wicket');
   assert.equal(wkt.tone, 'leather');
 });
+
+test('custom maxOvers computes initial Innings 2 requiredRate accurately', () => {
+  const shortConfig: MatchConfig = { ...CONFIG, maxOvers: 10 };
+  const inn1Balls: BallEvent[] = [];
+  for (let i = 1; i <= 10; i++) {
+    inn1Balls.push(
+      mkBall({
+        seq: i,
+        over: Math.floor((i - 1) / 6) + 1,
+        ballInOver: ((i - 1) % 6) + 1,
+        runsBat: 6,
+        wicket: { type: 'bowled', batter: CONFIG.innings1.battingOrder[i - 1], fielder: null },
+      }),
+    );
+  }
+  const s = foldBalls(shortConfig, inn1Balls);
+  assert.equal(s.innings1.completed, true);
+  assert.equal(s.currentInnings, 2);
+  assert.equal(s.innings2?.target, 61);
+  // 61 needed in 10 overs (60 balls) -> 6.10 RRR (not 61/20 = 3.05)
+  assert.equal(s.innings2?.requiredRate, '6.10');
+});
+

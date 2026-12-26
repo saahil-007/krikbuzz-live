@@ -3,6 +3,7 @@ import type {
   Bucket,
   ChatMessage,
   CommentarySource,
+  InningsSummaryWs,
   LeaderboardResponse,
   MatchStatus,
   PredictionRecord,
@@ -107,7 +108,14 @@ export interface MatchStore {
   getMatch(matchId: string): Promise<StoredMatch | null>;
   listMatches(): Promise<StoredMatch[]>;
   updateMatchStatus(matchId: string, status: MatchStatus): Promise<void>;
-  getBallsSince(matchId: string, sinceSeq: number): Promise<BallEvent[]>;
+  advanceMatchCycle(
+    matchId: string,
+    cycle: number,
+    title: string,
+    teams: [TeamInfo, TeamInfo],
+    config: MatchConfig,
+  ): Promise<void>;
+  getBallsSince(matchId: string, sinceSeq: number, cycle?: number): Promise<BallEvent[]>;
   getCycleBalls(matchId: string, cycle: number): Promise<BallEvent[]>;
   hasBallInOver(matchId: string, cycle: number, innings: 1 | 2, over: number): Promise<boolean>;
   commitBall(input: CommitBallInput): Promise<BallEvent>;
@@ -117,6 +125,8 @@ export interface MatchStore {
     text: string,
     source: CommentarySource,
   ): Promise<void>;
+  saveInningsSummary(summary: InningsSummaryWs): Promise<void>;
+  getInningsSummaries(matchId: string, cycle: number): Promise<Partial<Record<1 | 2, InningsSummaryWs>>>;
   pruneOldCycles(matchId: string, currentCycle: number, keepCycles?: number): Promise<void>;
   withMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T>;
 

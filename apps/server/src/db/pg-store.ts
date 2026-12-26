@@ -7,6 +7,7 @@ import type {
   Bucket,
   ChatMessage,
   CommentarySource,
+  InningsSummaryWs,
   LeaderboardResponse,
   LeaderboardRow,
   MatchStatus,
@@ -165,6 +166,16 @@ export class PgMatchStore implements MatchStore {
       );
       CREATE INDEX IF NOT EXISTS chat_match_created_idx
         ON krikbuzz.chat_messages (match_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS krikbuzz.innings_summaries (
+        match_id TEXT NOT NULL,
+        cycle INTEGER NOT NULL,
+        innings SMALLINT NOT NULL,
+        highlights JSONB NOT NULL,
+        source TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (match_id, cycle, innings)
+      );
     `);
   }
 
@@ -348,7 +359,34 @@ export class PgMatchStore implements MatchStore {
       .where(eq(schema.matches.id, matchId));
   }
 
-  async getBallsSince(matchId: string, sinceSeq: number): Promise<BallEvent[]> {
+  async advanceMatchCycle(
+    matchId: string,
+    cycle: number,
+    title: string,
+    teams: StoredMatch['teams'],
+    config: StoredMatch['config'],
+  ): Promise<void> {
+    await this.db
+      .update(schema.matches)
+      .set({
+        cycle,
+        title,
+        teams,
+        config,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.matches.id, matchId));
+  }
+
+  async getBallsSince(matchId: string, sinceSeq: number, cycle?: number): Promise<BallEvent[]> {
+    const condition =
+      cycle === undefined
+        ? and(eq(schema.balls.matchId, matchId), gt(schema.balls.seq, sinceSeq))
+        : and(
+            eq(schema.balls.matchId, matchId),
+            gt(schema.balls.seq, sinceSeq),
+            eq(schema.balls.cycle, cycle),
+          );
     const rows = await this.db
       .select({
         ball: schema.balls,
@@ -362,7 +400,7 @@ export class PgMatchStore implements MatchStore {
           eq(schema.commentary.ballSeq, schema.balls.seq),
         ),
       )
-      .where(and(eq(schema.balls.matchId, matchId), gt(schema.balls.seq, sinceSeq)))
+      .where(condition)
       .orderBy(asc(schema.balls.seq));
     return rows.map((r) => toBallEvent(r.ball, r.commentaryText));
   }
@@ -508,6 +546,47 @@ export class PgMatchStore implements MatchStore {
     );
   }
 
+  async saveInningsSummary(summary: InningsSummaryWs): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO krikbuzz.innings_summaries (match_id, cycle, innings, highlights, source, created_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6)
+       ON CONFLICT (match_id, cycle, innings)
+       DO UPDATE SET highlights = EXCLUDED.highlights, source = EXCLUDED.source`,
+      [
+        summary.matchId,
+        summary.cycle,
+        summary.innings,
+        JSON.stringify(summary.highlights),
+        summary.source,
+        new Date(summary.ts),
+      ],
+    );
+  }
+
+  async getInningsSummaries(
+    matchId: string,
+    cycle: number,
+  ): Promise<Partial<Record<1 | 2, InningsSummaryWs>>> {
+    const rows = await this.db
+      .select()
+      .from(schema.inningsSummaries)
+      .where(and(eq(schema.inningsSummaries.matchId, matchId), eq(schema.inningsSummaries.cycle, cycle)));
+    const out: Partial<Record<1 | 2, InningsSummaryWs>> = {};
+    for (const r of rows) {
+      const inn: 1 | 2 = r.innings === 2 ? 2 : 1;
+      out[inn] = {
+        type: 'innings_summary',
+        matchId: r.matchId,
+        cycle: r.cycle,
+        innings: inn,
+        highlights: r.highlights ?? [],
+        source: r.source === 'ai' ? 'ai' : 'template',
+        ts: r.createdAt.toISOString(),
+      };
+    }
+    return out;
+  }
+
   async pruneOldCycles(matchId: string, currentCycle: number, keepCycles = 10): Promise<void> {
     const cutoff = currentCycle - keepCycles;
     if (cutoff <= 0) return;
@@ -520,6 +599,11 @@ export class PgMatchStore implements MatchStore {
          AND b.cycle <= $2`,
       [matchId, cutoff],
     );
+    await this.db
+      .delete(schema.inningsSummaries)
+      .where(
+        and(eq(schema.inningsSummaries.matchId, matchId), lte(schema.inningsSummaries.cycle, cutoff)),
+      );
     await this.db
       .delete(schema.balls)
       .where(and(eq(schema.balls.matchId, matchId), lte(schema.balls.cycle, cutoff)));

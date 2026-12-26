@@ -5,18 +5,30 @@ import {
   LoginRequestSchema,
   SignupRequestSchema,
 } from '../../../../packages/contract/src/index.ts';
+import type { RedisCommandClient } from '../bus/redis.ts';
 import type { MatchStore } from '../db/index.ts';
 import { createAuthRateLimiter, requireAuth } from '../auth/middleware.ts';
-import { hashPassword, signAuthToken, toPublicUser, verifyPassword } from '../auth/service.ts';
+import {
+  TokenRevocationStore,
+  hashPassword,
+  signAuthToken,
+  toPublicUser,
+  verifyPassword,
+} from '../auth/service.ts';
 import { asyncHandler } from './async.ts';
 
 export function createAuthRouter(
   store: MatchStore,
   jwtSecret: string,
   rateLimitMax = 10,
+  opts?: {
+    revokedTokens?: TokenRevocationStore;
+    redisClient?: RedisCommandClient | null;
+  },
 ): Router {
   const router = Router();
-  const rateLimit = createAuthRateLimiter(rateLimitMax, 60_000);
+  const rateLimit = createAuthRateLimiter(rateLimitMax, 60_000, 5000, opts?.redisClient);
+  const revokedTokens = opts?.revokedTokens;
 
   router.post(
     '/signup',
@@ -87,9 +99,21 @@ export function createAuthRouter(
     }),
   );
 
-  router.get('/me', requireAuth(jwtSecret), (req: Request, res: Response) => {
+  router.post(
+    '/logout',
+    requireAuth(jwtSecret, revokedTokens),
+    asyncHandler(async (req: Request, res: Response) => {
+      if (revokedTokens && req.authTokenMeta?.jti) {
+        await revokedTokens.revoke(req.authTokenMeta.jti, req.authTokenMeta.exp);
+      }
+      res.status(200).json({ ok: true });
+    }),
+  );
+
+  router.get('/me', requireAuth(jwtSecret, revokedTokens), (req: Request, res: Response) => {
     res.status(200).json({ user: req.user });
   });
 
   return router;
 }
+

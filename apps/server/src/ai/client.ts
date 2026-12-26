@@ -194,12 +194,19 @@ export function createAiClient(config: Partial<AppConfig>): AiTextClient {
     if (!gemini || !budget.tryConsume('gemini')) return null;
 
     try {
+      const generationConfig =
+        geminiModel === 'gemini-helium' || geminiModel === 'gemini-3.5-flash-lite'
+          ? { thinking_level: 'minimal' as const }
+          : geminiModel.startsWith('gemini-4-')
+            ? { thinking_level: 'low' as const }
+            : undefined;
+
       const interaction = await withTimeout(
         gemini.interactions.create({
           model: geminiModel,
           input: opts.prompt,
           system_instruction: opts.systemInstruction,
-          generation_config: { thinking_level: 'minimal' },
+          ...(generationConfig ? { generation_config: generationConfig } : {}),
           store: false,
           ...(opts.schema
             ? {

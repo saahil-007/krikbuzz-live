@@ -1,11 +1,14 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { Role, User } from '../../../../packages/contract/src/index.ts';
-import { verifyAuthToken } from './service.ts';
+import type { RedisCommandClient } from '../bus/redis.ts';
+import { UserSlidingWindowLimiter } from '../moderation/index.ts';
+import { TokenRevocationStore, verifyAuthTokenDetails } from './service.ts';
 
 declare global {
   namespace Express {
     interface Request {
       user?: User;
+      authTokenMeta?: { jti?: string; exp?: number };
     }
   }
 }
@@ -17,33 +20,57 @@ function extractBearer(req: Request): string | null {
   return token.length > 0 ? token : null;
 }
 
-export function optionalAuth(jwtSecret: string): RequestHandler {
-  return (req: Request, _res: Response, next: NextFunction) => {
-    const token = extractBearer(req);
-    if (token) {
-      const user = verifyAuthToken(token, jwtSecret);
-      if (user) {
-        req.user = user;
+export function optionalAuth(
+  jwtSecret: string,
+  revokedTokens?: TokenRevocationStore,
+): RequestHandler {
+  return async (req: Request, _res: Response, next: NextFunction) => {
+    try {
+      const token = extractBearer(req);
+      if (token) {
+        const details = verifyAuthTokenDetails(token, jwtSecret);
+        if (details) {
+          const revoked =
+            details.jti && revokedTokens ? await revokedTokens.isRevoked(details.jti) : false;
+          if (!revoked) {
+            req.user = details.user;
+            req.authTokenMeta = { jti: details.jti, exp: details.exp };
+          }
+        }
       }
+      next();
+    } catch (err) {
+      next(err);
     }
-    next();
   };
 }
 
-export function requireAuth(jwtSecret: string): RequestHandler {
-  return (req: Request, res: Response, next: NextFunction) => {
-    const token = extractBearer(req);
-    if (!token) {
-      res.status(401).json({ error: 'Authentication required' });
-      return;
+export function requireAuth(
+  jwtSecret: string,
+  revokedTokens?: TokenRevocationStore,
+): RequestHandler {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const token = extractBearer(req);
+      if (!token) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const details = verifyAuthTokenDetails(token, jwtSecret);
+      if (!details) {
+        res.status(401).json({ error: 'Invalid or expired token' });
+        return;
+      }
+      if (details.jti && revokedTokens && (await revokedTokens.isRevoked(details.jti))) {
+        res.status(401).json({ error: 'Session has been signed out' });
+        return;
+      }
+      req.user = details.user;
+      req.authTokenMeta = { jti: details.jti, exp: details.exp };
+      next();
+    } catch (err) {
+      next(err);
     }
-    const user = verifyAuthToken(token, jwtSecret);
-    if (!user) {
-      res.status(401).json({ error: 'Invalid or expired token' });
-      return;
-    }
-    req.user = user;
-    next();
   };
 }
 
@@ -61,41 +88,34 @@ export function requireRole(role: Role): RequestHandler {
   };
 }
 
-// PRD §11: auth rate limit (10 requests per minute per IP).
-export function createAuthRateLimiter(limit = 10, windowMs = 60_000, maxBuckets = 5000): RequestHandler {
-  const buckets = new Map<string, number[]>();
+// PRD §11: auth rate limit (10 requests per minute per IP), backed by Redis when configured.
+export function createAuthRateLimiter(
+  limit = 10,
+  windowMs = 60_000,
+  maxBuckets = 5000,
+  redisClient?: RedisCommandClient | null,
+): RequestHandler {
+  const limiter = new UserSlidingWindowLimiter(limit, windowMs, maxBuckets, {
+    redisClient,
+    keyPrefix: 'krikbuzz:rl:auth:',
+  });
 
-  return (req: Request, res: Response, next: NextFunction) => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const now = Date.now();
-    const cutoff = now - windowMs;
-    if (!buckets.has(ip) && buckets.size >= maxBuckets) {
-      for (const [k, list] of buckets) {
-        const active = list.filter((ts) => ts > cutoff);
-        if (active.length === 0) buckets.delete(k);
-        else buckets.set(k, active);
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const result = await limiter.checkAndRecordAsync(ip);
+      if (!result.allowed) {
+        res.setHeader('Retry-After', String(result.retryAfterSeconds));
+        res.status(429).json({
+          error: 'Too many authentication attempts. Try again shortly.',
+          retryAfterSeconds: result.retryAfterSeconds,
+        });
+        return;
       }
-      while (buckets.size >= maxBuckets) {
-        const oldestKey = buckets.keys().next().value;
-        if (oldestKey === undefined) break;
-        buckets.delete(oldestKey);
-      }
+      next();
+    } catch (err) {
+      next(err);
     }
-    const prev = (buckets.get(ip) ?? []).filter((ts) => ts > cutoff);
-
-    if (prev.length >= limit) {
-      const oldest = prev[0] ?? now;
-      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
-      res.setHeader('Retry-After', String(retryAfterSeconds));
-      res.status(429).json({
-        error: 'Too many authentication attempts. Try again shortly.',
-        retryAfterSeconds,
-      });
-      return;
-    }
-
-    prev.push(now);
-    buckets.set(ip, prev);
-    next();
   };
 }
+

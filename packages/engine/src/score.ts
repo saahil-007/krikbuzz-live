@@ -51,6 +51,7 @@ function createInningsState(
   batting: BattingLineup,
   bowling: BattingLineup,
   target: number | null,
+  maxOvers = DEFAULT_MAX_OVERS,
 ): InningsState {
   const striker = batting.battingOrder[0] ?? 'Batter 1';
   const nonStriker = batting.battingOrder[1] ?? 'Batter 2';
@@ -66,7 +67,7 @@ function createInningsState(
     overs: '0.0',
     runRate: '0.00',
     target,
-    requiredRate: target === null ? null : formatRunRate(target, 120),
+    requiredRate: target === null ? null : formatRunRate(target, maxOvers * 6),
     completed: false,
     freeHit: false,
     striker,
@@ -101,6 +102,7 @@ export interface EngineMatchState extends MatchState {
 }
 
 export function createInitialMatchState(config: MatchConfig, cycle = 1): EngineMatchState {
+  const maxOvers = config.maxOvers ?? DEFAULT_MAX_OVERS;
   return {
     config,
     matchId: config.matchId,
@@ -108,7 +110,7 @@ export function createInitialMatchState(config: MatchConfig, cycle = 1): EngineM
     cycle,
     latestSeq: 0,
     currentInnings: 1,
-    innings1: createInningsState(1, config.innings1, config.innings2, null),
+    innings1: createInningsState(1, config.innings1, config.innings2, null, maxOvers),
     innings2: null,
     completed: false,
     resultText: null,
@@ -365,7 +367,7 @@ export function applyBall(state: EngineMatchState, ball: BallEvent): EngineMatch
     const innings1 = applyBallToInnings(state.innings1, ball, state.config.innings1, maxOvers);
     const transitionTo2 = innings1.completed && state.innings2 === null;
     const innings2 = transitionTo2
-      ? createInningsState(2, state.config.innings2, state.config.innings1, innings1.runs + 1)
+      ? createInningsState(2, state.config.innings2, state.config.innings1, innings1.runs + 1, maxOvers)
       : state.innings2;
 
     return {
@@ -381,7 +383,7 @@ export function applyBall(state: EngineMatchState, ball: BallEvent): EngineMatch
 
   const baseInnings2 =
     state.innings2 ??
-    createInningsState(2, state.config.innings2, state.config.innings1, state.innings1.runs + 1);
+    createInningsState(2, state.config.innings2, state.config.innings1, state.innings1.runs + 1, maxOvers);
   const innings2 = applyBallToInnings(baseInnings2, ball, state.config.innings2, maxOvers);
 
   let resultText = state.resultText;

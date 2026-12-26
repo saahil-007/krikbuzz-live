@@ -22,6 +22,7 @@ export interface WsHubOptions {
   pingIntervalMs?: number;
   maxBufferedBytes?: number;
   allowedOrigins?: string[];
+  presenceDebounceMs?: number;
   onViewerCountChange?: (totalViewers: number) => void;
 }
 
@@ -30,8 +31,10 @@ export class WsHub {
   private readonly bus: MessageBus;
   private readonly wss: WebSocketServer;
   private readonly rooms = new Map<string, { clients: Set<ClientEntry>; unsubscribe: () => void }>();
+  private readonly presenceTimers = new Map<string, NodeJS.Timeout>();
   private readonly pingIntervalMs: number;
   private readonly maxBufferedBytes: number;
+  private readonly presenceDebounceMs: number;
   private readonly allowedOrigins: Set<string>;
   private readonly onViewerCountChange?: (totalViewers: number) => void;
   private pingTimer: NodeJS.Timeout | null = null;
@@ -45,6 +48,7 @@ export class WsHub {
     this.bus = bus;
     this.pingIntervalMs = opts.pingIntervalMs ?? DEFAULT_PING_MS;
     this.maxBufferedBytes = opts.maxBufferedBytes ?? ONE_MIB;
+    this.presenceDebounceMs = opts.presenceDebounceMs ?? 1500;
     this.allowedOrigins = new Set((opts.allowedOrigins ?? []).map((o) => o.replace(/\/+$/, '')));
     this.onViewerCountChange = opts.onViewerCountChange;
 
@@ -69,10 +73,23 @@ export class WsHub {
     }
 
     const origin = req.headers.origin;
-    if (this.allowedOrigins.size > 0 && origin && !this.allowedOrigins.has(origin.replace(/\/+$/, ''))) {
-      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-      socket.destroy();
-      return;
+    if (this.allowedOrigins.size > 0 && origin) {
+      const normalizedOrigin = origin.replace(/\/+$/, '');
+      let sameHost = false;
+      try {
+        const originHost = new URL(origin).host;
+        const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+          .split(',')[0]
+          ?.trim();
+        sameHost = Boolean(reqHost && originHost === reqHost);
+      } catch {
+        sameHost = false;
+      }
+      if (!sameHost && !this.allowedOrigins.has(normalizedOrigin)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
     }
 
     const matchId = url.searchParams.get('matchId')?.trim() || 'demo';
@@ -108,7 +125,10 @@ export class WsHub {
 
   private deliverToRoom(matchId: string, msg: WsMessage): void {
     const room = this.rooms.get(matchId);
-    if (!room) return;
+    if (!room || room.clients.size === 0) return;
+
+    // Pre-serialize once per room broadcast instead of O(N) JSON.stringify calls.
+    let serialized: string | null = null;
 
     for (const client of room.clients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
@@ -126,13 +146,17 @@ export class WsHub {
         continue;
       }
 
-      if (this.sendSafe(client, msg) && msg.type === 'ball') {
+      if (serialized === null) {
+        serialized = JSON.stringify(msg);
+      }
+
+      if (this.sendRawSafe(client, serialized) && msg.type === 'ball') {
         client.lastSent = msg.seq;
       }
     }
   }
 
-  private sendSafe(client: ClientEntry, msg: WsMessage): boolean {
+  private sendRawSafe(client: ClientEntry, serialized: string): boolean {
     if (client.ws.readyState !== WebSocket.OPEN) return false;
 
     // PRD §5 M3: Drop slow sockets whose bufferedAmount exceeds 1 MB; they resume via since.
@@ -141,8 +165,12 @@ export class WsHub {
       return false;
     }
 
-    client.ws.send(JSON.stringify(msg));
+    client.ws.send(serialized);
     return true;
+  }
+
+  private sendSafe(client: ClientEntry, msg: WsMessage): boolean {
+    return this.sendRawSafe(client, JSON.stringify(msg));
   }
 
   // Exact 4-step Join Algorithm from PRD §5 M3:
@@ -231,6 +259,11 @@ export class WsHub {
     if (!room) return;
     if (room.clients.delete(client)) {
       if (room.clients.size === 0) {
+        const pendingTimer = this.presenceTimers.get(client.matchId);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          this.presenceTimers.delete(client.matchId);
+        }
         room.unsubscribe();
         this.rooms.delete(client.matchId);
       } else {
@@ -240,9 +273,9 @@ export class WsHub {
     this.emitTotalViewers();
   }
 
-  private notifyPresence(matchId: string): void {
+  private emitPresenceNow(matchId: string): void {
     const room = this.rooms.get(matchId);
-    if (!room) return;
+    if (!room || room.clients.size === 0) return;
     const msg: WsMessage = {
       type: 'presence',
       matchId,
@@ -250,7 +283,21 @@ export class WsHub {
       ts: new Date().toISOString(),
     };
     this.deliverToRoom(matchId, msg);
+  }
+
+  private notifyPresence(matchId: string): void {
     this.emitTotalViewers();
+    if (this.presenceDebounceMs <= 0) {
+      this.emitPresenceNow(matchId);
+      return;
+    }
+    if (this.presenceTimers.has(matchId)) return;
+    const timer = setTimeout(() => {
+      this.presenceTimers.delete(matchId);
+      this.emitPresenceNow(matchId);
+    }, this.presenceDebounceMs);
+    timer.unref?.();
+    this.presenceTimers.set(matchId, timer);
   }
 
   private emitTotalViewers(): void {
@@ -288,6 +335,10 @@ export class WsHub {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
+    for (const timer of this.presenceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.presenceTimers.clear();
     for (const room of this.rooms.values()) {
       room.unsubscribe();
       for (const client of room.clients) {

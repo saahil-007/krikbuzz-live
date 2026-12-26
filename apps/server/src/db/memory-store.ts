@@ -3,6 +3,7 @@ import type {
   BallEvent,
   ChatMessage,
   CommentarySource,
+  InningsSummaryWs,
   LeaderboardResponse,
   LeaderboardRow,
   MatchStatus,
@@ -32,6 +33,7 @@ export class MemoryMatchStore implements MatchStore {
   private readonly matches = new Map<string, StoredMatch>();
   private readonly ballsByMatch = new Map<string, BallEvent[]>();
   private readonly commentaryByBall = new Map<string, { text: string; source: CommentarySource }>();
+  private readonly summariesByKey = new Map<string, InningsSummaryWs>();
   private readonly predictions: StoredPredictionInternal[] = [];
   private readonly settledOverKeys = new Set<string>();
   private readonly chatByMatch = new Map<string, ChatMessage[]>();
@@ -123,10 +125,23 @@ export class MemoryMatchStore implements MatchStore {
     }
   }
 
-  async getBallsSince(matchId: string, sinceSeq: number): Promise<BallEvent[]> {
+  async advanceMatchCycle(
+    matchId: string,
+    cycle: number,
+    title: string,
+    teams: StoredMatch['teams'],
+    config: StoredMatch['config'],
+  ): Promise<void> {
+    const m = this.matches.get(matchId);
+    if (m) {
+      this.matches.set(matchId, { ...m, cycle, title, teams, config });
+    }
+  }
+
+  async getBallsSince(matchId: string, sinceSeq: number, cycle?: number): Promise<BallEvent[]> {
     const list = this.ballsByMatch.get(matchId) ?? [];
     return list
-      .filter((b) => b.seq > sinceSeq)
+      .filter((b) => b.seq > sinceSeq && (cycle === undefined || b.cycle === cycle))
       .map((b) => {
         const comm = this.commentaryByBall.get(`${matchId}:${b.seq}`);
         return comm ? { ...b, commentary: comm.text } : b;
@@ -209,6 +224,22 @@ export class MemoryMatchStore implements MatchStore {
     }
   }
 
+  async saveInningsSummary(summary: InningsSummaryWs): Promise<void> {
+    this.summariesByKey.set(`${summary.matchId}:${summary.cycle}:${summary.innings}`, summary);
+  }
+
+  async getInningsSummaries(
+    matchId: string,
+    cycle: number,
+  ): Promise<Partial<Record<1 | 2, InningsSummaryWs>>> {
+    const out: Partial<Record<1 | 2, InningsSummaryWs>> = {};
+    const s1 = this.summariesByKey.get(`${matchId}:${cycle}:1`);
+    const s2 = this.summariesByKey.get(`${matchId}:${cycle}:2`);
+    if (s1) out[1] = s1;
+    if (s2) out[2] = s2;
+    return out;
+  }
+
   async pruneOldCycles(matchId: string, currentCycle: number, keepCycles = 10): Promise<void> {
     const cutoff = currentCycle - keepCycles;
     if (cutoff <= 0) return;
@@ -216,6 +247,11 @@ export class MemoryMatchStore implements MatchStore {
     for (const b of list) {
       if (b.cycle <= cutoff) {
         this.commentaryByBall.delete(`${matchId}:${b.seq}`);
+      }
+    }
+    for (const [key, sum] of this.summariesByKey) {
+      if (sum.matchId === matchId && sum.cycle <= cutoff) {
+        this.summariesByKey.delete(key);
       }
     }
     this.ballsByMatch.set(

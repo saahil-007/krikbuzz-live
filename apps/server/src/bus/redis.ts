@@ -12,6 +12,47 @@ export interface RedisPubSubClient {
   quit(): Promise<unknown>;
 }
 
+export interface RedisCommandClient {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, ttlMs: number): Promise<void>;
+  zremrangebyscore(key: string, min: number, max: number): Promise<number>;
+  zcard(key: string): Promise<number>;
+  zadd(key: string, score: number, member: string): Promise<number>;
+  zrangeWithScores(key: string, start: number, stop: number): Promise<string[]>;
+  pexpire(key: string, ttlMs: number): Promise<number>;
+  quit(): Promise<void>;
+}
+
+export function wrapIoRedisCommandClient(redis: Redis): RedisCommandClient {
+  return {
+    get: (key) => redis.get(key),
+    set: async (key, value, ttlMs) => {
+      await redis.set(key, value, 'PX', Math.max(1000, Math.round(ttlMs)));
+    },
+    zremrangebyscore: (key, min, max) => redis.zremrangebyscore(key, min, max),
+    zcard: (key) => redis.zcard(key),
+    zadd: (key, score, member) => redis.zadd(key, score, member),
+    zrangeWithScores: (key, start, stop) => redis.zrange(key, start, stop, 'WITHSCORES'),
+    pexpire: (key, ttlMs) => redis.pexpire(key, Math.max(1000, Math.round(ttlMs))),
+    quit: async () => {
+      await redis.quit();
+    },
+  };
+}
+
+export function createRedisCommandClient(redisUrl?: string): RedisCommandClient | null {
+  const trimmed = redisUrl?.trim();
+  if (!trimmed) return null;
+  const client = new Redis(trimmed, {
+    maxRetriesPerRequest: 2,
+    lazyConnect: false,
+  });
+  client.on('error', (err) => {
+    console.error('[redis-cmd] client error:', err.message);
+  });
+  return wrapIoRedisCommandClient(client);
+}
+
 export interface RedisBusOptions {
   pub?: RedisPubSubClient;
   sub?: RedisPubSubClient;

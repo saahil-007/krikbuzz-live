@@ -67,7 +67,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
           runtimeCaching: [
             {
-              urlPattern: /\/api\/matches(?:\/[^/]+(?:\/balls)?)?(?:\?.*)?$/i,
+              urlPattern: /\/api\/(?:matches|replays)(?:\/[^/]+(?:\/balls)?)?(?:\?.*)?$/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'krikbuzz-scorecard-cache',

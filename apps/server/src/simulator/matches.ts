@@ -5,10 +5,12 @@ import type {
   BallEvent,
   ExtraType,
   HistoricMatchSummary,
+  InningsSummaryWs,
   MatchSummary,
   Wicket,
 } from '../../../../packages/contract/src/index.ts';
 import { foldBalls, type MatchConfig } from '../../../../packages/engine/src/index.ts';
+import { buildTemplateInningsSummary } from '../ai/commentary.ts';
 
 export interface ReplayDelivery {
   innings: 1 | 2;
@@ -275,6 +277,31 @@ export function buildReplayArchivePayload(replay: ReplayMatch) {
     inInningsBreak: false,
     resultText: state.resultText,
   };
+  const archiveTs = balls.at(-1)?.ts ?? new Date().toISOString();
+  const inningsSummaries: Partial<Record<1 | 2, InningsSummaryWs>> = {
+    1: {
+      type: 'innings_summary',
+      matchId: `replay-${replay.sourceId}`,
+      cycle: 1,
+      innings: 1,
+      highlights: buildTemplateInningsSummary(state.innings1),
+      source: 'template',
+      ts: archiveTs,
+    },
+    ...(state.innings2
+      ? {
+          2: {
+            type: 'innings_summary' as const,
+            matchId: `replay-${replay.sourceId}`,
+            cycle: 1,
+            innings: 2 as const,
+            highlights: buildTemplateInningsSummary(state.innings2),
+            source: 'template' as const,
+            ts: archiveTs,
+          },
+        }
+      : {}),
+  };
   return {
     match,
     attribution: replay.attribution,
@@ -293,6 +320,7 @@ export function buildReplayArchivePayload(replay: ReplayMatch) {
       completed: state.completed,
       resultText: state.resultText,
       recentBalls: balls.slice(-36),
+      inningsSummaries,
     },
   };
 }

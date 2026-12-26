@@ -156,6 +156,38 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
     feedInnings === 'all' ? feed.balls : feed.balls.filter((b) => b.innings === feedInnings);
   const reversedBalls = [...filteredBalls].reverse();
 
+  const renderInningsSummaries = () => (
+    <>
+      {([2, 1] as const).map((innNum) => {
+        const sum = feed.inningsSummaries[innNum];
+        if (!sum) return null;
+        return (
+          <section
+            key={`summary-${sum.cycle}-${sum.innings}`}
+            aria-label={`Innings ${sum.innings} summary`}
+            className="rounded-[3px] border border-[var(--mint)]/60 bg-[var(--turf)] p-4 text-left"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="font-display text-[20px] font-extrabold uppercase leading-none text-[var(--mint)]">
+                Innings {sum.innings} summary
+              </h3>
+              <span className="text-[11px] uppercase tracking-wide text-[var(--mist)]">
+                {sum.source === 'ai' ? 'AI recap' : 'Match recap'}
+              </span>
+            </div>
+            <ul className="mt-2.5 list-disc space-y-1.5 pl-4 text-sm text-[var(--chalk)]">
+              {sum.highlights.map((h, i) => (
+                <li key={i} className="leading-snug">
+                  {h}
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </>
+  );
+
   const renderFeedPanel = () => (
     <div className="space-y-4 text-left">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -214,33 +246,7 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
 
       <ReadTheMarksKey />
 
-      {([2, 1] as const).map((innNum) => {
-        const sum = feed.inningsSummaries[innNum];
-        if (!sum) return null;
-        return (
-          <section
-            key={`summary-${sum.cycle}-${sum.innings}`}
-            aria-label={`Innings ${sum.innings} summary`}
-            className="rounded-[3px] border border-[var(--mint)]/60 bg-[var(--turf)] p-4"
-          >
-            <div className="flex items-baseline justify-between gap-2">
-              <h3 className="font-display text-[20px] font-extrabold uppercase leading-none text-[var(--mint)]">
-                Innings {sum.innings} summary
-              </h3>
-              <span className="text-[11px] uppercase tracking-wide text-[var(--mist)]">
-                {sum.source === 'ai' ? 'AI recap' : 'Match recap'}
-              </span>
-            </div>
-            <ul className="mt-2.5 list-disc space-y-1.5 pl-4 text-sm text-[var(--chalk)]">
-              {sum.highlights.map((h, i) => (
-                <li key={i} className="leading-snug">
-                  {h}
-                </li>
-              ))}
-            </ul>
-          </section>
-        );
-      })}
+      {renderInningsSummaries()}
 
       {reversedBalls.length === 0 ? (
         <p className="rounded-[3px] border border-[var(--line)] bg-[var(--turf)] p-5 text-sm text-[var(--mist)]">
@@ -527,7 +533,12 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                       aria-labelledby="desktop-tab-scorecard"
                       hidden={desktopView !== 'scorecard'}
                     >
-                      {desktopView === 'scorecard' && <Scorecard matchState={feed.matchState} />}
+                      {desktopView === 'scorecard' && (
+                        <div className="space-y-4">
+                          {renderInningsSummaries()}
+                          <Scorecard matchState={feed.matchState} />
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (
@@ -541,7 +552,12 @@ export function MatchCentre({ matchId, user, token, onNavigate, onLogout }: Matc
                       aria-label="Scorecard"
                       hidden={activeTab !== 'scorecard'}
                     >
-                      {activeTab === 'scorecard' && <Scorecard matchState={feed.matchState} />}
+                      {activeTab === 'scorecard' && (
+                        <div className="space-y-4">
+                          {renderInningsSummaries()}
+                          <Scorecard matchState={feed.matchState} />
+                        </div>
+                      )}
                     </div>
                     <div
                       id="panel-predict"

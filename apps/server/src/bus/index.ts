@@ -1,9 +1,16 @@
 import type { WsMessage } from '../../../../packages/contract/src/index.ts';
-import { RedisBus } from './redis.ts';
+import { RedisBus, createRedisCommandClient, type RedisCommandClient } from './redis.ts';
 import type { BusHandler, MessageBus } from './types.ts';
 
 export type { BusHandler, MessageBus } from './types.ts';
-export { RedisBus, type RedisBusOptions, type RedisPubSubClient } from './redis.ts';
+export {
+  RedisBus,
+  createRedisCommandClient,
+  wrapIoRedisCommandClient,
+  type RedisBusOptions,
+  type RedisCommandClient,
+  type RedisPubSubClient,
+} from './redis.ts';
 
 export class InMemoryBus implements MessageBus {
   private readonly listeners = new Map<string, Set<BusHandler>>();

@@ -58,7 +58,7 @@ function writeCachedScorecard(matchId: string, snap: SnapshotResponse, balls: Ba
   try {
     const payload: CachedScorecard = {
       snap,
-      balls: balls.slice(-120),
+      balls: balls.slice(-320),
       savedAt: new Date().toISOString(),
     };
     localStorage.setItem(scorecardCacheKey(matchId), JSON.stringify(payload));
@@ -81,6 +81,7 @@ interface SnapshotResponse {
     completed: boolean;
     resultText: string | null;
     recentBalls: BallEvent[];
+    inningsSummaries?: Partial<Record<1 | 2, InningsSummaryWs>>;
   };
 }
 
@@ -196,6 +197,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
   const lastSnapRef = useRef<SnapshotResponse | null>(null);
   const cycleRef = useRef<number>(1);
   const gapFillingRef = useRef(false);
+  const pendingGapBallsRef = useRef<BallEvent[]>([]);
   const tokenRef = useRef<string | null>(token);
   tokenRef.current = token;
 
@@ -260,18 +262,20 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
       if (cycleSyncPromise || isArchive || disposed) return;
       cycleSyncPromise = (async () => {
         try {
-          const [snapRes, ballsRes] = await Promise.all([
-            fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}`)),
-            fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=0`)),
-          ]);
+          const snapRes = await fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}`));
           if (disposed || !snapRes.ok) return;
           const snap = (await snapRes.json()) as SnapshotResponse;
+          if (disposed) return;
+
+          const activeCycle = Math.max(expectedCycle, snap.match.cycle);
+          const ballsRes = await fetch(
+            apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=0&cycle=${activeCycle}`),
+          );
           if (disposed) return;
 
           const allStored = ballsRes.ok
             ? BallsResponseSchema.parse(await ballsRes.json()).balls
             : snap.state.recentBalls;
-          const activeCycle = Math.max(expectedCycle, snap.match.cycle);
           const mergedMap = new Map<number, BallEvent>();
           for (const b of allStored) {
             if (b.cycle === activeCycle) mergedMap.set(b.seq, b);
@@ -288,11 +292,12 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
 
           const folded = foldBalls(cfg, mergedBalls, activeCycle);
           stateRef.current = folded;
-          lastSeqRef.current = Math.max(snap.match.latestSeq, mergedBalls.at(-1)?.seq ?? 0);
+          lastSeqRef.current = mergedBalls.at(-1)?.seq ?? snap.match.latestSeq;
 
           setSummary(snap.match);
           setMatchState(folded);
-          setBalls(mergedBalls.slice(-260));
+          setBalls(mergedBalls.slice(-300));
+          setInningsSummaries(snap.state.inningsSummaries ?? {});
           setLastUpdatedAt(mergedBalls.at(-1)?.ts ?? new Date().toISOString());
           writeCachedScorecard(matchId, snap, mergedBalls);
 
@@ -393,33 +398,31 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
             inInningsBreak,
             resultText: nextState.resultText,
           };
-          if ((ball.legal && ball.ballInOver === 6) || nextState.completed) {
-            const nextSnap: SnapshotResponse = {
-              match: updatedSummary,
-              state: {
-                matchId: nextState.matchId,
-                title: nextState.title,
-                cycle: nextState.cycle,
-                latestSeq: ball.seq,
-                config: configRef.current ?? undefined,
-                currentInnings: nextState.currentInnings,
-                innings1: nextState.innings1,
-                innings2: nextState.innings2,
-                completed: nextState.completed,
-                resultText: nextState.resultText,
-                recentBalls: nextState.balls.slice(-36),
-              },
-            };
-            lastSnapRef.current = nextSnap;
-            writeCachedScorecard(matchId, nextSnap, nextState.balls);
-          }
+          const nextSnap: SnapshotResponse = {
+            match: updatedSummary,
+            state: {
+              matchId: nextState.matchId,
+              title: nextState.title,
+              cycle: nextState.cycle,
+              latestSeq: ball.seq,
+              config: configRef.current ?? undefined,
+              currentInnings: nextState.currentInnings,
+              innings1: nextState.innings1,
+              innings2: nextState.innings2,
+              completed: nextState.completed,
+              resultText: nextState.resultText,
+              recentBalls: nextState.balls.slice(-36),
+            },
+          };
+          lastSnapRef.current = nextSnap;
+          writeCachedScorecard(matchId, nextSnap, nextState.balls);
           return updatedSummary;
         });
       }
 
       setBalls((prev) => {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
-        return [...prev.slice(-259), ball];
+        return [...prev.slice(-299), ball];
       });
 
       setCommentaryMap((prev) => {
@@ -466,25 +469,51 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
     };
 
     const fillGapAndApply = async (incomingBall: BallEvent) => {
+      pendingGapBallsRef.current.push(incomingBall);
       if (gapFillingRef.current) return;
       gapFillingRef.current = true;
       setConnection('catching_up');
       try {
-        const res = await fetch(
-          apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${lastSeqRef.current}`),
-        );
-        if (res.ok) {
-          const parsed = BallsResponseSchema.parse(await res.json());
-          setMissedCount(parsed.balls.length);
-          for (const b of parsed.balls) {
-            applyIncomingBall(b, true);
+        while (!disposed && pendingGapBallsRef.current.length > 0) {
+          const queued = pendingGapBallsRef.current
+            .splice(0)
+            .sort((a, b) => a.seq - b.seq);
+          const nextExpected = lastSeqRef.current + 1;
+          const firstPending = queued[0];
+          if (firstPending && firstPending.seq > nextExpected) {
+            const res = await fetch(
+              apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${lastSeqRef.current}`),
+            );
+            if (res.ok && !disposed) {
+              const parsed = BallsResponseSchema.parse(await res.json());
+              setMissedCount(parsed.balls.length);
+              for (const b of parsed.balls) {
+                applyIncomingBall(b, true);
+              }
+            }
+          }
+          if (disposed) break;
+          for (let i = 0; i < queued.length; i += 1) {
+            const b = queued[i]!;
+            if (b.seq <= lastSeqRef.current) continue;
+            if (lastSeqRef.current > 0 && b.seq > lastSeqRef.current + 1) {
+              // Still a gap before b; re-queue remaining balls and fetch again
+              pendingGapBallsRef.current.unshift(...queued.slice(i));
+              break;
+            }
+            applyIncomingBall(b, i < queued.length - 1);
           }
         }
-        applyIncomingBall(incomingBall, false);
+      } catch {
+        // Re-sync will trigger on next delivery or reconnect
       } finally {
         gapFillingRef.current = false;
-        setConnection('live');
-        setMissedCount(0);
+        if (!disposed) {
+          setConnection(
+            typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'live',
+          );
+          setMissedCount(0);
+        }
       }
     };
 
@@ -502,7 +531,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
       ws.onopen = () => {
         if (disposed) return;
         attempt = 0;
-        setConnection('live');
+        setConnection(gapFillingRef.current ? 'catching_up' : 'live');
         setMissedCount(0);
       };
 
@@ -519,7 +548,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
 
         if (msg.type === 'ball') {
           if (msg.seq <= lastSeqRef.current) return;
-          if (lastSeqRef.current > 0 && msg.seq > lastSeqRef.current + 1) {
+          if (gapFillingRef.current || (lastSeqRef.current > 0 && msg.seq > lastSeqRef.current + 1)) {
             void fillGapAndApply(msg);
           } else {
             applyIncomingBall(msg, false);
@@ -619,6 +648,7 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
           setSummary(archive.match);
           setMatchState(folded);
           setBalls(allBalls);
+          setInningsSummaries(archive.state.inningsSummaries ?? {});
           setChatMessages([]);
           setLeaderboard({ rows: [], me: null });
           setPredictions([]);
@@ -649,7 +679,9 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
           : {};
 
         const [ballsRes, chatRes, lbRes, predRes] = await Promise.all([
-          fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=0`)),
+          fetch(
+            apiUrl(`/api/matches/${encodeURIComponent(matchId)}/balls?since=0&cycle=${snap.match.cycle}`),
+          ),
           fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/chat`)).catch(() => null),
           fetch(apiUrl(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`), {
             headers: authHeaders,
@@ -697,11 +729,12 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
 
         const folded = foldBalls(cfg, cycleBalls, snap.match.cycle);
         stateRef.current = folded;
-        lastSeqRef.current = Math.max(snap.match.latestSeq, cycleBalls.at(-1)?.seq ?? 0);
+        lastSeqRef.current = cycleBalls.at(-1)?.seq ?? snap.match.latestSeq;
 
         setSummary(snap.match);
         setMatchState(folded);
-        setBalls(cycleBalls.slice(-260));
+        setBalls(cycleBalls.slice(-300));
+        setInningsSummaries(snap.state.inningsSummaries ?? {});
         setLastUpdatedAt(cycleBalls.at(-1)?.ts ?? new Date().toISOString());
         writeCachedScorecard(matchId, snap, cycleBalls);
 
@@ -725,13 +758,11 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
             cycleRef.current = cached.snap.match.cycle;
             const folded = foldBalls(cfg, cached.balls, cached.snap.match.cycle);
             stateRef.current = folded;
-            lastSeqRef.current = Math.max(
-              cached.snap.match.latestSeq,
-              cached.balls.at(-1)?.seq ?? 0,
-            );
+            lastSeqRef.current = cached.balls.at(-1)?.seq ?? cached.snap.match.latestSeq;
             setSummary(cached.snap.match);
             setMatchState(folded);
-            setBalls(cached.balls.slice(-120));
+            setBalls(cached.balls);
+            setInningsSummaries(cached.snap.state.inningsSummaries ?? {});
             setLastUpdatedAt(cached.balls.at(-1)?.ts ?? cached.savedAt);
             const initComm: Record<number, { text: string; source: 'ai' | 'template' }> = {};
             for (const b of cached.balls) {
@@ -758,6 +789,10 @@ export function useMatchFeed(matchId: string, token: string | null = null): Live
 
     const handleOnline = () => {
       if (disposed || isArchive) return;
+      if (!stateRef.current) {
+        reload();
+        return;
+      }
       if (!ws || ws.readyState === WebSocket.CLOSED) {
         if (reconnectTimer) clearTimeout(reconnectTimer);
         connectSocket();

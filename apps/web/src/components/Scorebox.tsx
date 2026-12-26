@@ -172,11 +172,13 @@ export function Scorebox({
   const inn =
     matchState.currentInnings === 2 && inn2 ? inn2 : inn1;
 
-  const [railInnings, setRailInnings] = useState<1 | 2>(matchState.currentInnings);
+  const [railInnings, setRailInnings] = useState<1 | 2>(
+    inInningsBreak ? 1 : matchState.currentInnings,
+  );
 
   useEffect(() => {
-    setRailInnings(matchState.currentInnings);
-  }, [matchState.cycle, matchState.currentInnings]);
+    setRailInnings(inInningsBreak ? 1 : matchState.currentInnings);
+  }, [matchState.cycle, matchState.currentInnings, inInningsBreak]);
 
   const railInn = railInnings === 2 && inn2 ? inn2 : inn1;
 
@@ -420,7 +422,7 @@ export function Scorebox({
 
       {/* Slidable over-by-over ball rail with Inn 1 / Inn 2 switcher when chase exists */}
       <div className="mt-4 space-y-2">
-        {inn2 && inn2Started && (
+        {inn2 && (
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wide text-[var(--mist)]">
               Over-by-over

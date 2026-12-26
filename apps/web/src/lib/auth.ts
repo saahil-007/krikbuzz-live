@@ -102,6 +102,13 @@ export function useAuth() {
   );
 
   const logout = useCallback(() => {
+    const current = readStoredAuth();
+    if (current?.token) {
+      void fetch(apiUrl('/api/auth/logout'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${current.token}` },
+      }).catch(() => null);
+    }
     localStorage.removeItem(STORAGE_KEY);
     setAuth(null);
   }, []);

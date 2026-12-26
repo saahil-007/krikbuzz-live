@@ -7,7 +7,8 @@ import express, {
 } from 'express';
 import { HealthResponseSchema } from '../../../packages/contract/src/index.ts';
 import type { AiTextClient } from './ai/client.ts';
-import type { MessageBus } from './bus/index.ts';
+import type { TokenRevocationStore } from './auth/service.ts';
+import type { MessageBus, RedisCommandClient } from './bus/index.ts';
 import type { MatchStore } from './db/index.ts';
 import type { ChatModerator, UserSlidingWindowLimiter } from './moderation/index.ts';
 import { createAuthRouter } from './routes/auth.ts';
@@ -19,6 +20,8 @@ export interface CreateApiAppOptions {
   simulator?: DemoSimulator;
   bus?: MessageBus;
   jwtSecret?: string;
+  revokedTokens?: TokenRevocationStore;
+  redisClient?: RedisCommandClient | null;
   authRateLimitMax?: number;
   chatModerator?: ChatModerator;
   chatLimiter?: UserSlidingWindowLimiter;
@@ -65,7 +68,13 @@ export function createApiApp(opts: CreateApiAppOptions = {}): Express {
   });
 
   if (opts.store && opts.jwtSecret) {
-    app.use('/api/auth', createAuthRouter(opts.store, opts.jwtSecret, opts.authRateLimitMax));
+    app.use(
+      '/api/auth',
+      createAuthRouter(opts.store, opts.jwtSecret, opts.authRateLimitMax, {
+        revokedTokens: opts.revokedTokens,
+        redisClient: opts.redisClient,
+      }),
+    );
   }
 
   if (opts.store) {
@@ -76,6 +85,7 @@ export function createApiApp(opts: CreateApiAppOptions = {}): Express {
         simulator: opts.simulator,
         bus: opts.bus,
         jwtSecret: opts.jwtSecret,
+        revokedTokens: opts.revokedTokens,
         chatModerator: opts.chatModerator,
         chatLimiter: opts.chatLimiter,
         askLimiter: opts.askLimiter,

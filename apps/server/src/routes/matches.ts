@@ -22,6 +22,7 @@ import { foldBalls } from '../../../../packages/engine/src/index.ts';
 import { askTheMatch } from '../ai/ask.ts';
 import type { AiTextClient } from '../ai/client.ts';
 import { optionalAuth, requireAuth, requireRole } from '../auth/middleware.ts';
+import type { TokenRevocationStore } from '../auth/service.ts';
 import type { MessageBus } from '../bus/index.ts';
 import type { MatchStore, StoredMatch } from '../db/index.ts';
 import { ChatModerator, UserSlidingWindowLimiter } from '../moderation/index.ts';
@@ -35,6 +36,7 @@ import { asyncHandler } from './async.ts';
 
 const SinceQuerySchema = z.object({
   since: z.coerce.number().int().nonnegative().optional().default(0),
+  cycle: z.coerce.number().int().positive().optional(),
 });
 
 function buildSummary(match: StoredMatch, state: ReturnType<typeof foldBalls>): MatchSummary {
@@ -84,6 +86,7 @@ export interface MatchesRouterOptions {
   simulator?: DemoSimulator;
   bus?: MessageBus;
   jwtSecret?: string;
+  revokedTokens?: TokenRevocationStore;
   chatModerator?: ChatModerator;
   chatLimiter?: UserSlidingWindowLimiter;
   askLimiter?: UserSlidingWindowLimiter;
@@ -92,7 +95,7 @@ export interface MatchesRouterOptions {
 }
 
 export function createMatchesRouter(opts: MatchesRouterOptions): Router {
-  const { store, simulator, bus, jwtSecret, aiClient, onActivity } = opts;
+  const { store, simulator, bus, jwtSecret, revokedTokens, aiClient, onActivity } = opts;
   const moderator = opts.chatModerator ?? new ChatModerator();
   const chatLimiter = opts.chatLimiter ?? new UserSlidingWindowLimiter(5, 10_000);
   const askLimiter = opts.askLimiter ?? new UserSlidingWindowLimiter(20, 60_000);
@@ -142,7 +145,10 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
         return;
       }
 
-      const cycleBalls = await store.getCycleBalls(match.id, match.cycle);
+      const [cycleBalls, inningsSummaries] = await Promise.all([
+        store.getCycleBalls(match.id, match.cycle),
+        store.getInningsSummaries(match.id, match.cycle),
+      ]);
       const state = foldBalls(match.config, cycleBalls, match.cycle);
       const summary = buildSummary(match, state);
 
@@ -160,6 +166,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
           completed: state.completed,
           resultText: state.resultText,
           recentBalls: cycleBalls.slice(-36),
+          inningsSummaries,
         },
       });
     }),
@@ -176,20 +183,23 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
         return;
       }
 
-      const parsed = SinceQuerySchema.safeParse({ since: req.query.since });
+      const parsed = SinceQuerySchema.safeParse({
+        since: req.query.since,
+        cycle: req.query.cycle,
+      });
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid since query parameter' });
+        res.status(400).json({ error: 'Invalid query parameters' });
         return;
       }
 
-      const balls = await store.getBallsSince(matchId, parsed.data.since);
+      const balls = await store.getBallsSince(matchId, parsed.data.since, parsed.data.cycle);
       res.status(200).json(BallsResponseSchema.parse({ balls }));
     }),
   );
 
   router.get(
     '/matches/:id/leaderboard',
-    ...(jwtSecret ? [optionalAuth(jwtSecret)] : []),
+    ...(jwtSecret ? [optionalAuth(jwtSecret, revokedTokens)] : []),
     asyncHandler(async (req: Request, res: Response) => {
       onActivity?.();
       const matchId = String(req.params.id);
@@ -223,7 +233,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
   if (jwtSecret) {
     router.get(
       '/matches/:id/predictions',
-      optionalAuth(jwtSecret),
+      optionalAuth(jwtSecret, revokedTokens),
       asyncHandler(async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
@@ -247,7 +257,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
 
     router.post(
       '/matches/:id/predictions',
-      requireAuth(jwtSecret),
+      requireAuth(jwtSecret, revokedTokens),
       asyncHandler(async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
@@ -325,7 +335,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
 
     router.post(
       '/matches/:id/chat',
-      requireAuth(jwtSecret),
+      requireAuth(jwtSecret, revokedTokens),
       asyncHandler(async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
@@ -343,7 +353,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
 
         const user = req.user!;
         // PRD §5 M5: Sliding window 5/10s per user; rejected attempts count toward limit.
-        const rate = chatLimiter.checkAndRecord(user.id);
+        const rate = await chatLimiter.checkAndRecordAsync(user.id);
         if (!rate.allowed) {
           res.setHeader('Retry-After', String(rate.retryAfterSeconds));
           res.status(429).json({
@@ -387,7 +397,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
 
     router.post(
       '/matches/:id/ask',
-      requireAuth(jwtSecret),
+      requireAuth(jwtSecret, revokedTokens),
       asyncHandler(async (req: Request, res: Response) => {
         onActivity?.();
         const matchId = String(req.params.id);
@@ -398,7 +408,7 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
         }
 
         const user = req.user!;
-        const rate = askLimiter.checkAndRecord(user.id);
+        const rate = await askLimiter.checkAndRecordAsync(user.id);
         if (!rate.allowed) {
           res.setHeader('Retry-After', String(rate.retryAfterSeconds));
           res.status(429).json({
@@ -436,20 +446,21 @@ export function createMatchesRouter(opts: MatchesRouterOptions): Router {
 
     router.get(
       '/admin/simulator',
-      requireAuth(jwtSecret),
+      requireAuth(jwtSecret, revokedTokens),
       requireRole('admin'),
-      (_req: Request, res: Response) => {
+      asyncHandler(async (_req: Request, res: Response) => {
         if (!simulator) {
           res.status(404).json({ error: 'Match simulator not found' });
           return;
         }
+        await simulator.syncFromStoreIfStale();
         res.status(200).json(AdminSimulatorStatusSchema.parse(simulator.getStatus()));
-      },
+      }),
     );
 
     router.post(
       '/matches/:id/simulate',
-      requireAuth(jwtSecret),
+      requireAuth(jwtSecret, revokedTokens),
       requireRole('admin'),
       asyncHandler(async (req: Request, res: Response) => {
         const matchId = String(req.params.id);

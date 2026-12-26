@@ -109,3 +109,17 @@ export const chatMessages = krikbuzzSchema.table(
   },
   (t) => [index('chat_match_created_idx').on(t.matchId, t.createdAt)],
 );
+
+export const inningsSummaries = krikbuzzSchema.table(
+  'innings_summaries',
+  {
+    matchId: text('match_id').notNull(),
+    cycle: integer('cycle').notNull(),
+    innings: smallint('innings').notNull(),
+    highlights: jsonb('highlights').$type<string[]>().notNull(),
+    source: text('source').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.matchId, t.cycle, t.innings] })],
+);
+

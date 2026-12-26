@@ -73,6 +73,7 @@ export class DemoSimulator {
   private divergedFromReplay = false;
   private activeReplaySourceId: string | null = null;
   private inningsBreakUntil = 0;
+  private syncedNextSeq = 1;
   private readonly settledOverKeys = new Set<string>();
   private readonly summarizedInningsKeys = new Set<string>();
   private readonly pendingBackground = new Set<Promise<void>>();
@@ -122,6 +123,7 @@ export class DemoSimulator {
       existingBalls.length > 0 && !knownBatters.has(existingBalls[0]!.batter);
 
     this.state = foldBalls(cycleCfg, existingBalls, match.cycle);
+    this.syncedNextSeq = match.nextSeq;
     this.stepCount = existingBalls.length;
     this.divergedFromReplay = false;
     this.inningsBreakUntil = 0;
@@ -161,6 +163,35 @@ export class DemoSimulator {
       inInningsBreak: Date.now() < this.inningsBreakUntil,
       activeViewers: this.activeViewers,
     };
+  }
+
+  async syncFromStoreIfStale(): Promise<void> {
+    const match = await this.store.getMatch(this.matchId);
+    if (!match) return;
+
+    this.paused = match.status === 'paused';
+
+    if (
+      match.cycle === this.state.cycle &&
+      match.nextSeq === this.syncedNextSeq &&
+      match.title === this.state.title
+    ) {
+      return;
+    }
+
+    const cycleCfg = match.config ?? getMatchConfigForCycle(match.cycle);
+    const cycleBalls = await this.store.getCycleBalls(this.matchId, match.cycle);
+    const matchedReplay = HISTORIC_REPLAYS.find((r) => r.config.title === cycleCfg.title) ?? null;
+    this.activeReplaySourceId = matchedReplay?.sourceId ?? null;
+    this.state = foldBalls(cycleCfg, cycleBalls, match.cycle);
+    this.syncedNextSeq = match.nextSeq;
+    this.stepCount = cycleBalls.length;
+    this.divergedFromReplay = false;
+    this.settledOverKeys.clear();
+    this.summarizedInningsKeys.clear();
+    if (this.state.currentInnings === 2) {
+      this.inningsBreakUntil = 0;
+    }
   }
 
   setSpeed(intervalMs: number): number {
@@ -253,6 +284,7 @@ export class DemoSimulator {
 
   async stepOver(): Promise<BallEvent | null> {
     return this.store.withMatchLock(this.matchId, async () => {
+      await this.syncFromStoreIfStale();
       if (this.state.completed) {
         await this.startNextCycle();
       }
@@ -273,6 +305,7 @@ export class DemoSimulator {
 
   async jumpToInnings2(): Promise<BallEvent | null> {
     return this.store.withMatchLock(this.matchId, async () => {
+      await this.syncFromStoreIfStale();
       if (this.state.currentInnings === 2 && !this.state.completed) {
         return null;
       }
@@ -296,6 +329,7 @@ export class DemoSimulator {
 
   async restartCycle(): Promise<BallEvent> {
     return this.store.withMatchLock(this.matchId, async () => {
+      await this.syncFromStoreIfStale();
       const current = this.resolveActiveReplay(this.state.cycle);
       await this.startNextCycle(current?.sourceId ?? null);
       return this.stepLocked(false);
@@ -304,6 +338,7 @@ export class DemoSimulator {
 
   async nextMatch(): Promise<BallEvent> {
     return this.store.withMatchLock(this.matchId, async () => {
+      await this.syncFromStoreIfStale();
       const current = this.resolveActiveReplay(this.state.cycle);
       let nextSourceId: string | null = null;
       if (HISTORIC_REPLAYS.length > 0) {
@@ -319,6 +354,7 @@ export class DemoSimulator {
     const replay = getReplayBySourceId(sourceId);
     if (!replay) return null;
     return this.store.withMatchLock(this.matchId, async () => {
+      await this.syncFromStoreIfStale();
       await this.startNextCycle(replay.sourceId);
       return this.stepLocked(false);
     });
@@ -328,6 +364,7 @@ export class DemoSimulator {
     forceWicket = false,
     opts?: { skipBreak?: boolean; silentBackground?: boolean },
   ): Promise<BallEvent> {
+    await this.syncFromStoreIfStale();
     if (this.state.completed) {
       await this.startNextCycle();
     }
@@ -351,6 +388,7 @@ export class DemoSimulator {
     });
 
     this.state = applyBall(this.state, committed);
+    this.syncedNextSeq = committed.seq + 1;
     this.stepCount += 1;
     if (committed.innings === 2 || opts?.skipBreak) {
       this.inningsBreakUntil = 0;
@@ -432,6 +470,7 @@ export class DemoSimulator {
         source,
         ts: new Date().toISOString(),
       });
+      await this.store.saveInningsSummary(msg);
       await this.bus.publish(this.matchId, msg);
     } catch (err) {
       console.error('[simulator] innings summary error:', err);
@@ -490,6 +529,11 @@ export class DemoSimulator {
     if (!this.running) return;
     this.timer = setTimeout(async () => {
       try {
+        const persisted = await this.store.getMatch(this.matchId);
+        if (persisted) {
+          this.paused = persisted.status === 'paused';
+        }
+
         if (
           this.idlePauseEnabled &&
           !this.paused &&
@@ -528,6 +572,13 @@ export class DemoSimulator {
     this.inningsBreakUntil = 0;
     this.settledOverKeys.clear();
     this.summarizedInningsKeys.clear();
+    await this.store.advanceMatchCycle(
+      this.matchId,
+      nextCycle,
+      nextCfg.title,
+      [nextCfg.innings1.team, nextCfg.innings2.team],
+      nextCfg,
+    );
     await this.store.pruneOldCycles(this.matchId, nextCycle, 10);
   }
 

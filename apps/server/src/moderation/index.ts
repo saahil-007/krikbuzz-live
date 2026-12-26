@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { RedisCommandClient } from '../bus/redis.ts';
 
 export interface ModerationVerdict {
   allowed: boolean;
@@ -147,13 +148,19 @@ export class ChatModerator {
   private readonly cache = new Map<string, ModerationVerdict>();
   private readonly maxCacheEntries: number;
   private readonly llmClassifier?: LlmModerationClassifier;
+  private readonly redisClient?: RedisCommandClient;
 
-  constructor(llmClassifier?: LlmModerationClassifier, maxCacheEntries = 2000) {
+  constructor(
+    llmClassifier?: LlmModerationClassifier,
+    maxCacheEntries = 2000,
+    redisClient?: RedisCommandClient | null,
+  ) {
     this.llmClassifier = llmClassifier;
     this.maxCacheEntries = maxCacheEntries;
+    this.redisClient = redisClient ?? undefined;
   }
 
-  private remember(hash: string, verdict: ModerationVerdict): void {
+  private rememberLocal(hash: string, verdict: ModerationVerdict): void {
     if (this.cache.has(hash)) {
       this.cache.delete(hash);
     } else if (this.cache.size >= this.maxCacheEntries) {
@@ -163,23 +170,54 @@ export class ChatModerator {
     this.cache.set(hash, verdict);
   }
 
+  private async remember(hash: string, verdict: ModerationVerdict): Promise<void> {
+    this.rememberLocal(hash, verdict);
+    if (this.redisClient) {
+      try {
+        await this.redisClient.set(
+          `krikbuzz:mod:${hash}`,
+          JSON.stringify(verdict),
+          24 * 60 * 60 * 1000,
+        );
+      } catch {
+        // Non-fatal cache write failure
+      }
+    }
+  }
+
   async moderate(text: string): Promise<ModerationVerdict> {
     const forms = normalizeModerationText(text);
 
-    // 3. Cached verdict by hash of normalised text
+    // 1. In-memory LRU verdict cache
     const cached = this.cache.get(forms.hash);
     if (cached) {
       return cached;
     }
 
-    // 2. Local blocklist (English, Hindi, Hinglish)
+    // 2. Shared Redis verdict cache across instances
+    if (this.redisClient) {
+      try {
+        const raw = await this.redisClient.get(`krikbuzz:mod:${forms.hash}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as ModerationVerdict;
+          if (typeof parsed.allowed === 'boolean' && Array.isArray(parsed.flags)) {
+            this.rememberLocal(forms.hash, parsed);
+            return parsed;
+          }
+        }
+      } catch {
+        // Fall through to local/LLM moderation
+      }
+    }
+
+    // 3. Local blocklist (English, Hindi, Hinglish)
     if (matchesBlockedLocal(forms)) {
       const verdict: ModerationVerdict = {
         allowed: false,
         flags: ['blocked_local'],
         reason: 'Not posted: that reads as abuse. Edit and try again.',
       };
-      this.remember(forms.hash, verdict);
+      await this.remember(forms.hash, verdict);
       return verdict;
     }
 
@@ -195,7 +233,7 @@ export class ChatModerator {
                 reason: 'Not posted: that reads as abuse. Edit and try again.',
               }
             : { allowed: true, flags: [] };
-          this.remember(forms.hash, verdict);
+          await this.remember(forms.hash, verdict);
           return verdict;
         }
       } catch {
@@ -207,7 +245,7 @@ export class ChatModerator {
       allowed: true,
       flags: ['unreviewed'],
     };
-    this.remember(forms.hash, fallback);
+    await this.remember(forms.hash, fallback);
     return fallback;
   }
 }
@@ -217,11 +255,20 @@ export class UserSlidingWindowLimiter {
   private readonly limit: number;
   private readonly windowMs: number;
   private readonly maxKeys: number;
+  private readonly keyPrefix: string;
+  private readonly redisClient?: RedisCommandClient;
 
-  constructor(limit = 5, windowMs = 10_000, maxKeys = 5000) {
+  constructor(
+    limit = 5,
+    windowMs = 10_000,
+    maxKeys = 5000,
+    opts?: { redisClient?: RedisCommandClient | null; keyPrefix?: string },
+  ) {
     this.limit = limit;
     this.windowMs = windowMs;
     this.maxKeys = maxKeys;
+    this.redisClient = opts?.redisClient ?? undefined;
+    this.keyPrefix = opts?.keyPrefix ?? 'krikbuzz:rl:';
   }
 
   private pruneExpired(cutoff: number): void {
@@ -263,4 +310,37 @@ export class UserSlidingWindowLimiter {
     this.hits.set(userId, recent);
     return { allowed: true };
   }
+
+  async checkAndRecordAsync(
+    userId: string,
+    now = Date.now(),
+  ): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
+    if (!this.redisClient) {
+      return this.checkAndRecord(userId, now);
+    }
+    const key = `${this.keyPrefix}${userId}`;
+    const cutoff = now - this.windowMs;
+    try {
+      await this.redisClient.zremrangebyscore(key, -Infinity, cutoff);
+      const count = await this.redisClient.zcard(key);
+      const member = `${now}:${crypto.randomUUID()}`;
+      if (count >= this.limit) {
+        const oldestPair = await this.redisClient.zrangeWithScores(key, 0, 0);
+        const oldestScore = oldestPair.length >= 2 ? Number(oldestPair[1]) : now;
+        await this.redisClient.zadd(key, now, member);
+        await this.redisClient.pexpire(key, this.windowMs);
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((oldestScore + this.windowMs - now) / 1000),
+        );
+        return { allowed: false, retryAfterSeconds };
+      }
+      await this.redisClient.zadd(key, now, member);
+      await this.redisClient.pexpire(key, this.windowMs);
+      return { allowed: true };
+    } catch {
+      return this.checkAndRecord(userId, now);
+    }
+  }
 }
+
